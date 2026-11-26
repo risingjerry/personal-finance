@@ -22,6 +22,25 @@ class SyncTests(unittest.TestCase):
  def test_round_always_imports_resolves_and_refreshes(self):
   self.assertEqual([s['step'] for s in self.steps()][-3:],['import','resolve','library'])
 
+ def test_unchanged_pipeline_skips_until_input_changes_or_now(self):
+  self.c.db.write_bytes(b'db')
+  (self.c.home/'library').mkdir()
+  recon=self.c.home/'recon';recon.mkdir()
+  (recon/'events-all_all.json').write_text('{}')
+  # First round records pipeline_stamp after running import/resolve/library.
+  self.assertEqual([s['step'] for s in self.steps()][-3:],['import','resolve','library'])
+  # Second round with no input changes skips all three heavy stages.
+  with mock.patch.object(sync,'_step',side_effect=lambda name,argv,timeout=0:{'step':name,'ok':True,'argv':argv}):
+   second=sync.run()
+  self.assertEqual(second.get('pipeline'),'skipped_unchanged')
+  self.assertEqual([s['step'] for s in second['steps']],['bank_sms'])
+  # A new raw file invalidates the stamp and re-runs the pipeline.
+  (self.c.raw/'bank_sms').mkdir(parents=True)
+  (self.c.raw/'bank_sms/new.json').write_text('{}')
+  self.assertEqual([s['step'] for s in self.steps()][-3:],['import','resolve','library'])
+  # now=True always runs the pipeline even when unchanged.
+  self.assertEqual([s['step'] for s in self.steps(now=True)][-3:],['import','resolve','library'])
+
  def test_lock_prevents_overlap(self):
   (self.c.home/'.ingest.lock').mkdir()
   self.assertIn('skipped',sync.run())

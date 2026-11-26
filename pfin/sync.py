@@ -20,12 +20,49 @@ config.json:
 "{raw}" / "{home}" in a command expand to the data folders. State: sync-state.json (last run per command).
 A connector that needs a person to log in again is reported under "needs_login", not as a failure.
 """
-import datetime as dt,json,os,plistlib,shutil,subprocess,sys,time
+import datetime as dt,hashlib,json,os,plistlib,shutil,subprocess,sys,time
 from pathlib import Path
 from .config import cfg
 from . import connect
 
 LABEL='com.pfin.sync'
+_STATE_FILES=frozenset({'sync-state.json','bank-sms-state.json','wechat-notices-state.json'})
+
+
+def _file_sig(path):
+ try:
+  st=path.stat()
+  return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+ except OSError:
+  return None
+
+
+def _pipeline_stamp(c=None):
+ """Fingerprint every input to import/resolve/library (raw files, evidence DB+WAL, configs, trips)."""
+ c=c or cfg();items=[]
+ if c.raw.is_dir():
+  for p in sorted(c.raw.rglob('*')):
+   if not p.is_file():continue
+   rel=p.relative_to(c.raw)
+   if 'superseded' in rel.parts:continue
+   items.append(('raw/'+rel.as_posix(),_file_sig(p)))
+ for suffix in ('','-wal'):
+  p=Path(str(c.db)+suffix)
+  items.append(('db'+suffix,_file_sig(p)))
+ if c.home.is_dir():
+  for p in sorted(c.home.glob('*.json')):
+   if p.name in _STATE_FILES or not p.is_file():continue
+   items.append(('cfg/'+p.name,_file_sig(p)))
+ trips=c.home/'trips'
+ if trips.is_dir():
+  for p in sorted(trips.rglob('*')):
+   if p.is_file():items.append(('trips/'+p.relative_to(trips).as_posix(),_file_sig(p)))
+ return hashlib.sha256(json.dumps(items,separators=(',',':')).encode()).hexdigest()
+
+
+def _pipeline_outputs_exist(c=None):
+ c=c or cfg()
+ return c.db.is_file() and (c.home/'library').is_dir() and (c.home/'recon/events-all_all.json').is_file()
 
 
 def _state_path():return cfg().home/'sync-state.json'
@@ -109,9 +146,17 @@ def run(now=False):
    state[name]={'last_run':clock,'ok':result['ok'],'detail':result.get('detail','')}
    report['steps'].append(result)
   _save_state(state)
-  report['steps'].append(_step('import',[_python(),'-m','pfin','import']))
-  report['steps'].append(_step('resolve',[py,'-m','pfin','resolve','--write']))
-  report['steps'].append(_step('library',[py,'-m','pfin','library']))
+  before=_pipeline_stamp()
+  if now or state.get('pipeline_stamp')!=before or not _pipeline_outputs_exist():
+   imp=_step('import',[_python(),'-m','pfin','import'])
+   res=_step('resolve',[py,'-m','pfin','resolve','--write'])
+   lib=_step('library',[py,'-m','pfin','library'])
+   report['steps'].extend([imp,res,lib])
+   if imp['ok'] and res['ok'] and lib['ok']:
+    state['pipeline_stamp']=_pipeline_stamp()
+    _save_state(state)
+  else:
+   report['pipeline']='skipped_unchanged'
  finally:lock.rmdir()
  report['ok']=all(s['ok'] for s in report['steps'])
  report['needs_login']=[s['step'].split()[0] for s in report['steps'] if s.get('needs_login')]
@@ -127,7 +172,7 @@ def plist(interval=600):
  if agent_run.is_file() and os.access(agent_run,os.X_OK):args.insert(0,str(agent_run))
  return {'Label':LABEL,'ProgramArguments':args,'WorkingDirectory':str(root),
   'EnvironmentVariables':{'PATH':path,'PYTHONUNBUFFERED':'1'},'StartInterval':int(interval),'RunAtLoad':True,
-  'ProcessType':'Background','LowPriorityIO':True,'StandardOutPath':log,'StandardErrorPath':log}
+  'ProcessType':'Background','LowPriorityIO':True,'Nice':10,'StandardOutPath':log,'StandardErrorPath':log}
 
 
 def _agents():return Path.home()/'Library/LaunchAgents'
