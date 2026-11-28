@@ -45,13 +45,26 @@ def main():
    pending.clear();ingest()
  threading.Thread(target=worker,daemon=True).start()
  pending.set();last[0]=time.monotonic()-QUIET  # catch up once on start
- proc=subprocess.Popen([*reader(),'db-watch','--client',cfg().wechat_client,'--seconds','0'],stdout=subprocess.PIPE,text=True)
- log('watching')
- for line in proc.stdout:
-  try:ev=json.loads(line)
-  except ValueError:continue
-  if relevant(ev):last[0]=time.monotonic();pending.set()
- proc.wait();log(f'db-watch exited {proc.returncode}');sys.exit(1)  # launchd KeepAlive restarts us
+ backoff=2.0
+ while True:
+  started=time.monotonic()
+  proc=subprocess.Popen([*reader(),'db-watch','--client',cfg().wechat_client,'--seconds','0'],stdout=subprocess.PIPE,text=True)
+  log('watching')
+  try:
+   for line in proc.stdout:
+    try:ev=json.loads(line)
+    except ValueError:continue
+    if relevant(ev):last[0]=time.monotonic();pending.set()
+   proc.wait()
+  except KeyboardInterrupt:
+   proc.terminate();proc.wait();return
+  lived=time.monotonic()-started
+  if lived>=60.0:backoff=2.0
+  log(f'db-watch exited {proc.returncode} after {lived:.1f}s; reconnecting in {backoff:.0f}s')
+  time.sleep(backoff)
+  backoff=min(30.0,backoff*2)
+  # Catch up once after reconnecting in case events landed while db-serve restarted.
+  last[0]=time.monotonic()-QUIET;pending.set()
 
 
 if __name__=='__main__':main()
