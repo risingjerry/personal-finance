@@ -84,6 +84,8 @@ class BrowserSession {
     this.chrome = chrome;
     this.conn = null;
     this.launched = false;
+    this.owned = false;
+    this.child = null;
   }
 
   layout() { return layout(this.home); }
@@ -131,10 +133,11 @@ class BrowserSession {
     this.log(`launching Chrome (port ${this.port}, profile ${L.profile})`);
     const child = spawn(this.chrome, args, { detached: true, stdio: 'ignore' });
     child.unref();
+    this.child = child;
     const deadline = Date.now() + 25000;
     while (Date.now() < deadline) {
       await sleep(300);
-      if (await discover(this.port, { timeoutMs: 800 })) { this.launched = true; return; }
+      if (await discover(this.port, { timeoutMs: 800 })) { this.launched = true; this.owned = true; return; }
       if (child.exitCode != null) throw new CliError(codes.BROWSER_DOWN, `Chrome exited during startup (${child.exitCode})`);
     }
     throw new CliError(codes.BROWSER_DOWN, `Chrome did not expose CDP on ${this.port} within 25s`);
@@ -156,6 +159,7 @@ class BrowserSession {
           if (!text.includes(want)) {
             throw new CliError(codes.BROWSER_DOWN, `browser on port ${this.port} uses a different profile`, { port: this.port, expected: want });
           }
+          this.owned = true;
           return true;
         }
         await sleep(300);
@@ -188,6 +192,44 @@ class BrowserSession {
     await page.send('Runtime.enable').catch(() => {});
     if (url && url !== 'about:blank') await page.navigate(url);
     return page;
+  }
+
+  // Gracefully close the dedicated okx-cli Chrome so cookies flush to profile
+  // and no browser window is left behind on the desktop. Only acts after
+  // ownership was proven (launched by us or verifyOwnership() passed).
+  async quit({ timeoutMs = 5000 } = {}) {
+    if (!this.owned) {
+      await this.dispose();
+      return false;
+    }
+    try {
+      if (!this.conn || this.conn.closed) {
+        const v = await discover(this.port, { timeoutMs: 800 });
+        if (v) this.conn = await CDP.connect(v.webSocketDebuggerUrl);
+      }
+      if (this.conn && !this.conn.closed) {
+        await this.conn.send('Browser.close', {}, { timeoutMs: 3000 }).catch(() => {});
+      }
+    } catch {
+      /* ignore */
+    } finally {
+      await this.dispose();
+    }
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (!(await discover(this.port, { timeoutMs: 350 }))) {
+        this.owned = false;
+        this.child = null;
+        return true;
+      }
+      await sleep(150);
+    }
+    if (this.child && this.child.pid) {
+      try { process.kill(this.child.pid, 'SIGTERM'); } catch { /* ignore */ }
+    }
+    this.owned = false;
+    this.child = null;
+    return true;
   }
 
   async dispose() {

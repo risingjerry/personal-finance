@@ -106,3 +106,34 @@ test('flows csv carries type label, fee and Beijing time', () => {
   assert.ok(csv.includes('2026-01-01 08:00:00'));
   assert.ok(csv.startsWith('\uFEFF'));
 });
+
+test('BrowserSession.quit only sends Browser.close when ownership is established', async () => {
+  const { BrowserSession } = require('../src/browser');
+  const sent = [];
+  let closedConn = false;
+  const fakeConn = {
+    closed: false,
+    send: async (method) => { sent.push(method); return {}; },
+    close: () => { closedConn = true; fakeConn.closed = true; },
+  };
+
+  // Unowned session must NOT send Browser.close (only dispose socket).
+  const unowned = new BrowserSession({ port: 1 });
+  unowned.conn = fakeConn;
+  const res1 = await unowned.quit({ timeoutMs: 50 });
+  assert.equal(res1, false);
+  assert.deepEqual(sent, []);
+  assert.equal(closedConn, true);
+
+  // Owned session sends Browser.close and clears owned flag.
+  closedConn = false;
+  fakeConn.closed = false;
+  const owned = new BrowserSession({ port: 1 });
+  owned.conn = fakeConn;
+  owned.owned = true;
+  const res2 = await owned.quit({ timeoutMs: 50 });
+  assert.equal(res2, true);
+  assert.deepEqual(sent, ['Browser.close']);
+  assert.equal(owned.owned, false);
+  assert.equal(closedConn, true);
+});

@@ -16,11 +16,14 @@ const HELP = `okx-bills — read-only OKX C2C (P2P) order records
 Usage: okx-bills <command> [options] [--home DIR] [--port N] [--pretty]
 
 Commands:
-  auth login [--timeout 300]        open the OKX login window and wait for you to sign in
-  auth status [--launch]            session + template status
+  auth login [--timeout 300] [--keep-browser]
+                                    open the OKX login window, wait for sign-in, then quit Chrome
+  auth status [--launch] [--keep-browser]
+                                    session + template status
+  auth close                        gracefully quit the dedicated OKX Chrome window
   sync [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--order-type all|completed|pending]
-       [--page-size 100] [--refresh-template] [--only all|c2c|flows]
-                                    fetch C2C orders + deposit/withdrawal flows
+       [--page-size 100] [--refresh-template] [--only all|c2c|flows] [--keep-browser]
+                                    fetch C2C orders + deposit/withdrawal flows, then quit Chrome
   orders list [--from] [--to] [--side buy|sell] [--status completed|cancelled]
        [--currency USDT] [--q TEXT] [--limit N] [--offset N] [--include-cancelled]
   orders summary [--by month|side|currency|status|counterparty|method] [filters]
@@ -62,23 +65,46 @@ function filtersFrom(flags) {
   };
 }
 
-async function withBrowser(home, port, fn) {
+async function withBrowser(home, port, fn, { closeBrowser = false, closeOnlyIfLaunched = false } = {}) {
   const browser = new BrowserSession({ home, port, log: () => {} });
   try {
     return await fn(browser);
   } finally {
-    await browser.dispose();
+    const shouldClose = closeBrowser && (!closeOnlyIfLaunched || browser.launched);
+    if (shouldClose && browser.owned) {
+      await browser.quit();
+    } else {
+      await browser.dispose();
+    }
   }
 }
 
 async function cmdAuth(flags, positional, ctx) {
   const sub = positional[1] || 'status';
   const { home, port, log } = ctx;
+  const keepBrowser = !!flags['keep-browser'];
   if (sub === 'login') {
-    const res = await withBrowser(home, port, (browser) => session.login({
-      browser, log, timeoutMs: Math.max(30, Number(flags.timeout ?? 300)) * 1000,
-    }));
-    return { cmd: 'auth.login', data: { session: 'ok', ...res, browser: { port, profile: U.layout(home).profile } } };
+    const res = await withBrowser(home, port, async (browser) => {
+      const out = await session.login({
+        browser, log, timeoutMs: Math.max(30, Number(flags.timeout ?? 300)) * 1000,
+      });
+      if (!keepBrowser) {
+        if (!browser.owned) await browser.verifyOwnership().catch(() => {});
+        await browser.quit();
+      }
+      return out;
+    });
+    return { cmd: 'auth.login', data: { session: 'ok', ...res, browser: { port, profile: U.layout(home).profile, closed: !keepBrowser } } };
+  }
+  if (sub === 'close') {
+    return withBrowser(home, port, async (browser) => {
+      const up = await browser.isUp();
+      if (!up) return { cmd: 'auth.close', data: { closed: false, reason: 'not_running', port } };
+      await browser.ensure({ launch: false });
+      await browser.verifyOwnership();
+      const closed = await browser.quit();
+      return { cmd: 'auth.close', data: { closed, port, profile: U.layout(home).profile } };
+    });
   }
   if (sub === 'status') {
     return withBrowser(home, port, async (browser) => {
@@ -101,7 +127,7 @@ async function cmdAuth(flags, positional, ctx) {
           browser: { port, profile: U.layout(home).profile },
         },
       };
-    });
+    }, { closeBrowser: !keepBrowser, closeOnlyIfLaunched: true });
   }
   throw new CliError(codes.USAGE, `unknown auth subcommand: ${sub}`);
 }
@@ -109,7 +135,7 @@ async function cmdAuth(flags, positional, ctx) {
 async function cmdSync(flags, positional, ctx) {
   const data = await withBrowser(ctx.home, ctx.port, (browser) => runSync({
     browser, home: ctx.home, flags, log: ctx.log,
-  }));
+  }), { closeBrowser: !flags['keep-browser'] });
   return { cmd: 'sync', data };
 }
 
