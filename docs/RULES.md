@@ -24,6 +24,7 @@ sync-state.json     pfin sync 记下每个外部采集器上次运行的时间
  "cards": {"phone/bocom_bank-account": "1234", "phone/bocom-card": "5678"},
  "wechat_reader": "my-wechat-reader",
  "wechat_client": "main",
+ "wechat_event_socket": "/path/to/read-service.sock",
  "phone_out": "/path/to/phone/reads",
  "python": "/path/to/python-with-openpyxl",
  "plugins": ["mybiz.sources"],

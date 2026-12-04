@@ -10,7 +10,7 @@
 | 数据源 | 放什么 | 怎么拿 | 角色 |
 |---|---|---|---|
 | `wechat` | 微信支付账单 `.xlsx` | 微信 → 我 → 服务 → 钱包 → 账单 → 下载账单 → 用于个人对账 | 通道（官方） |
-| `wechat_notices` | 微信支付、银行公众号的通知卡片，聊天里的转账卡片 | `python3 -m pfin.collectors.wechat_notices`，或常驻 `wechat_watch` 实时采（都需要一个本机微信读取命令，写在 `config.json` 的 `wechat_reader`，不在本仓库） | 信号 |
+| `wechat_notices` | 微信支付、银行公众号的通知卡片，聊天里的转账卡片 | `python3 -m pfin.collectors.wechat_notices`，或常驻 `wechat_watch` 实时采（都需要一个本机微信读取命令，写在 `config.json` 的 `wechat_reader`，不在本仓库；读取服务已常驻时把它的 Unix socket 写进 `wechat_event_socket`，`wechat_watch` 直接订阅事件、不再另起读取进程） | 信号 |
 | `bank_sms` | 银行短信 | `python3 -m pfin.collectors.bank_sms`（读 Mac 信息数据库，只存动账短信，验证码不落盘） | 信号 |
 | `phone` | 手机 App 列表读屏：银行卡、信用卡、花呗、美团月付、抖音月付、微信账单、订单 | 手机自动化读屏后 `python3 -m pfin.collectors.phone_snapshot snapshot` | 资金 / 通道（低优先级） |
 | 连接器的文件夹 | 连接器输出的统一记录 `*-rows-*.jsonl`：`alipay`（支付宝官方账单、商户流水）、`taobao`、`jd`（含白条）、`ctrip`（含拿去花）、`meituan`（月付）、`dianping`、`goofish`、`didi`、`rail12306`、`okx` | `pfin sync` 按配置定时拉，或 `python3 -m connectors.<名字> fetch --out raw/<文件夹>`（[CONNECTORS.md](CONNECTORS.md)） | 通道 / 资金 / 明细 |

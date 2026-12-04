@@ -33,6 +33,8 @@ class Config:
   # Collectors: which WeChat client to read, where phone screen reads land, a Python with openpyxl for .xlsx.
   self.wechat_reader=c.get('wechat_reader')  # command (or argv list) that reads the local WeChat DB; not part of pfin
   self.wechat_client=c.get('wechat_client')
+  # Optional Unix socket of a resident WeChat read service; wechat_watch subscribes to it instead of starting a reader.
+  self.wechat_event_socket=c.get('wechat_event_socket')
   self.phone_out=c.get('phone_out')
   self.python=c.get('python')
   # Raw folders filled by a connector run with other arguments: folder -> {"connector", "args", "account"}
