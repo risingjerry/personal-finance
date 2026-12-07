@@ -10,7 +10,7 @@ const { buildZip } = require('./helpers/fixtures');
 const { writeKind, setCoverage } = require('../src/merchant/store');
 const merchant = require('../src/commands/merchant');
 
-function fixture(t, { now = '2026-11-01T23:30:00Z', failDay, noBillDay, failLive = false, failTransfer = false, liveSells = [] } = {}) {
+function fixture(t, { now = '2026-11-01T23:30:00Z', failDay, noBillDay, failLive = false, failTransfer = false, liveSells = [], liveLedger = [] } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'alipay-receipts-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) });
@@ -24,6 +24,7 @@ function fixture(t, { now = '2026-11-01T23:30:00Z', failDay, noBillDay, failLive
     }
     if (failLive || (failTransfer && method === METHOD.transfer)) throw new Error('live query unavailable');
     if (method === METHOD.sell) return { code: '10000', total_size: String(liveSells.length), detail_list: liveSells };
+    if (method === METHOD.accountlog) return { code: '10000', total_size: String(liveLedger.length), detail_list: liveLedger };
     if (method === METHOD.balance) return { code: '10000', total_amount: '1000.00' };
     return { code: '10000', total_size: '0', detail_list: [] };
   });
@@ -173,4 +174,37 @@ test('corrupt archived evidence is not silently dropped by catch-up sync', async
   assert.equal(res.data.archive.complete, false);
   assert.equal(res.data.archive.bad_lines, 1);
   assert.equal(calls.length, 0);
+});
+
+test('live ledger lists incoming friend transfers the sell/transfer APIs miss, with refunds netted per order', async (t) => {
+  const row = (o) => ({ account_log_id: o.id, alipay_order_no: o.no, trans_dt: o.at, trans_amount: o.amt, direction: o.dir, other_account: o.who, type: o.type, trans_memo: o.memo, balance: '1.00' });
+  const { home, calls } = fixture(t, { liveLedger: [
+    row({ id: 'L1', no: 'T-friend', at: '2026-11-02 10:02:28', amt: '1100.00', dir: '收入', who: '**钵(522***@sina.cn)', type: '转账', memo: '转账' }),
+    row({ id: 'L2', no: 'T-sale', at: '2026-11-02 09:24:40', amt: '1100.00', dir: '收入', who: '**玉(138******43)', type: '交易' }),
+    row({ id: 'L3', no: 'T-sale', at: '2026-11-02 09:24:41', amt: '-2.01', dir: '支出', who: '支付宝', type: '服务费', memo: '服务费[T-sale]' }),
+    row({ id: 'L4', no: 'T-back', at: '2026-11-02 08:00:00', amt: '1100.00', dir: '收入', who: '**丙(1***)', type: '交易' }),
+    row({ id: 'L5', no: 'T-back', at: '2026-11-02 08:30:00', amt: '-1100.00', dir: '支出', who: '**丙(1***)', type: '退款' }),
+    row({ id: 'L6', no: 'T-other', at: '2026-11-02 07:00:00', amt: '50.00', dir: '收入', who: '**丁(1***)', type: '转账' }),
+  ] });
+  const res = await receipts({ home, flags: { from: '2026-11-01', amount: '1100' }, log: () => {} });
+  const ledger = res.data.live.ledger;
+  assert.deepEqual(ledger.map((r) => r.log_id), ['L1', 'L2', 'L4']);
+  assert.deepEqual(ledger.map((r) => r.refund_amount), ['0.00', '0.00', '1100.00']);
+  assert.equal(ledger[0].trade_no, 'T-friend');
+  assert.equal(ledger[0].payer, '**钵(522***@sina.cn)');
+  assert.equal(ledger[0].type, '转账');
+  assert.ok(calls.some((c) => c.method === METHOD.accountlog && c.biz.start_time === '2026-11-02 00:00:00' && !('type' in c.biz)));
+  assert.match(res.data.warnings.at(-1), /ledger/);
+});
+
+test('a failing ledger query keeps sells and reports the error', async (t) => {
+  const { home } = fixture(t, { liveSells: [] });
+  t.mock.method(GatewayClient.prototype, 'call', async (method) => {
+    if (method === METHOD.accountlog) throw new Error('ledger down');
+    return { code: '10000', total_size: '0', detail_list: [], bill_download_url: 'https://example.alipay.com/x.zip' };
+  });
+  const res = await receipts({ home, flags: { from: '2026-11-01', amount: '1100' }, log: () => {} });
+  assert.equal(res.data.live.ledger, null);
+  assert.equal(res.data.live.errors.accountlog, 'ledger down');
+  assert.deepEqual(res.data.live.sells, []);
 });

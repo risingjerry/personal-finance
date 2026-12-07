@@ -14,6 +14,37 @@ function date(value) {
   return value;
 }
 
+/**
+ * Incoming rows of the live account ledger (alipay.data.bill.accountlog.query): money that is
+ * already in the balance, so friend transfers show up here minutes after payment while the
+ * sell/transfer APIs never list them and the funds bill is T+1. `reversed` sums later outgoing
+ * rows of the same Alipay order (refunds; service fees excluded): a reversed payment is not money kept.
+ */
+function ledgerIncome(records, amount, payerMatches) {
+  const reversed = new Map();
+  for (const r of records) {
+    let cents;
+    try { cents = toCents(String(r.trans_amount ?? '').replace(/^-/, '')); } catch { continue; }
+    const out = r.direction === '支出' || String(r.trans_amount ?? '').startsWith('-');
+    if (!out || !r.alipay_order_no || /服务费/.test(`${r.type || ''}${r.trans_memo || ''}`)) continue;
+    reversed.set(r.alipay_order_no, (reversed.get(r.alipay_order_no) || 0n) + cents);
+  }
+  const rows = [];
+  for (const r of records) {
+    let cents;
+    try { cents = toCents(String(r.trans_amount ?? '')); } catch { continue; }
+    if (r.direction !== '收入' || cents <= 0n) continue;
+    if (amount !== null && cents !== amount) continue;
+    if (!payerMatches(r.other_account)) continue;
+    rows.push({
+      paid_at: r.trans_dt, amount: formatCents(cents), payer: r.other_account, trade_no: r.alipay_order_no || null,
+      order: r.merchant_order_no || null, log_id: r.account_log_id || null, type: r.type || null, memo: r.trans_memo || null,
+      direction: r.direction, refund_amount: formatCents(reversed.get(r.alipay_order_no) || 0n),
+    });
+  }
+  return rows.sort((a, b) => String(b.paid_at).localeCompare(String(a.paid_at)));
+}
+
 async function run(ctx) {
   const day = shanghaiToday();
   const from = date(ctx.flags.from ?? addDays(day, -29));
@@ -51,10 +82,10 @@ async function run(ctx) {
     const warnings = [];
     if (missing.length || store.badLines) warnings.push('Archive coverage is incomplete; no match is not proof of nonpayment.');
     if (to > day) {
-      live = { from: day, to_exclusive: to, complete: false, sells: null, transfers: null, errors: {} };
+      live = { from: day, to_exclusive: to, complete: false, sells: null, transfers: null, ledger: null, errors: {} };
       // Preserve successful evidence even when another endpoint is unavailable.
       // Balance/deposit/withdraw queries cannot identify a customer's payment.
-      for (const kind of ['sell', 'transfer']) {
+      for (const kind of ['sell', 'transfer', 'accountlog']) {
         try {
           const { records } = await queryOnline({ kind, from: day, to });
           if (kind === 'sell') {
@@ -62,6 +93,8 @@ async function run(ctx) {
             live.sells = records
               .filter((r) => r.trade_status === '成功' && toCents(r.total_amount) > 0n && (amount === null || toCents(r.total_amount) === amount) && payerMatches(r.other_account))
               .map((r) => ({ paid_at: r.gmt_pay, amount: r.total_amount, payer: r.other_account, order: r.merchant_order_no, title: r.goods_title, status: r.trade_status, refund_amount: r.refund_amount }));
+          } else if (kind === 'accountlog') {
+            live.ledger = ledgerIncome(records, amount, payerMatches);
           } else {
             live.transfers = records; // Raw evidence; direction/identity need verification.
           }
@@ -69,7 +102,9 @@ async function run(ctx) {
           live.errors[kind] = err.message;
         }
       }
-      warnings.push('Live sell/transfer APIs are not proven to cover all incoming friend transfers. Empty results do not prove nonpayment; today\'s funds bill is T+1.');
+      warnings.push(live.ledger
+        ? 'Live ledger (accountlog) lists money that reached the balance, friend transfers included; an empty result is still not proof of nonpayment.'
+        : 'Live sell/transfer APIs are not proven to cover all incoming friend transfers. Empty results do not prove nonpayment; today\'s funds bill is T+1.');
     }
     return { cmd: 'merchant.receipts', data: {
       from, to_exclusive: to, timezone: 'Asia/Shanghai', q, amount: amount === null ? null : formatCents(amount),

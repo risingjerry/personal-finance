@@ -15,6 +15,7 @@ const READ_METHODS = new Set([
   'alipay.data.bill.balance.query',
   'alipay.data.bill.transfer.query',
   'alipay.data.bill.sell.query',
+  'alipay.data.bill.accountlog.query',
   'alipay.trade.query',
   'alipay.trade.fastpay.refund.query',
 ]);

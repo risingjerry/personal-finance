@@ -12,6 +12,7 @@ const METHOD = {
   balance: 'alipay.data.bill.balance.query',
   sell: 'alipay.data.bill.sell.query',
   transfer: 'alipay.data.bill.transfer.query',
+  accountlog: 'alipay.data.bill.accountlog.query',   // near-real-time account ledger: the only live source for incoming friend transfers
   trade: 'alipay.trade.query',
   refund: 'alipay.trade.fastpay.refund.query',
 };
@@ -125,10 +126,10 @@ function parseRange(start, end, today = new Date().toISOString().slice(0, 10)) {
 
 /** One window of at most 31 days, all pages, with repeat/total guards. */
 async function onlineWindow({ client, kind, start, end }) {
-  const method = kind === 'sell' ? METHOD.sell : kind === 'transfer' || kind === 'deposit' || kind === 'withdraw' ? METHOD.transfer : null;
+  const method = kind === 'sell' ? METHOD.sell : kind === 'accountlog' ? METHOD.accountlog : kind === 'transfer' || kind === 'deposit' || kind === 'withdraw' ? METHOD.transfer : null;
   if (!method) throw new CliError(codes.BAD_INPUT, `unsupported online kind: ${kind}`);
   const biz = { start_time: `${start} 00:00:00`, end_time: `${end} 00:00:00`, page_no: '1', page_size: '2000' };
-  if (kind !== 'sell') biz.type = kind.toUpperCase();
+  if (kind !== 'sell' && kind !== 'accountlog') biz.type = kind.toUpperCase();
   const rows = [];
   const seenPages = new Set();
   const seenItems = new Set();
