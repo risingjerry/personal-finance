@@ -17,29 +17,36 @@ function date(value) {
 /**
  * Incoming rows of the live account ledger (alipay.data.bill.accountlog.query): money that is
  * already in the balance, so friend transfers show up here minutes after payment while the
- * sell/transfer APIs never list them and the funds bill is T+1. `reversed` sums later outgoing
- * rows of the same Alipay order (refunds; service fees excluded): a reversed payment is not money kept.
+ * sell/transfer APIs never list them and the funds bill is T+1. `refund_amount` sums outgoing rows
+ * of the same Alipay order (refunds; only rows whose type is 服务费 are fees). It is null - unknown,
+ * never 0 - when the income row has no Alipay order or a related outgoing amount cannot be read.
  */
 function ledgerIncome(records, amount, payerMatches) {
+  const parse = (value) => {
+    const text = String(value ?? '').trim();
+    const negative = text.startsWith('-');
+    try { return { cents: toCents(negative ? text.slice(1).trim() : text), negative }; } catch { return null; }
+  };
   const reversed = new Map();
+  const unknown = new Set();
   for (const r of records) {
-    let cents;
-    try { cents = toCents(String(r.trans_amount ?? '').replace(/^-/, '')); } catch { continue; }
-    const out = r.direction === '支出' || String(r.trans_amount ?? '').startsWith('-');
-    if (!out || !r.alipay_order_no || /服务费/.test(`${r.type || ''}${r.trans_memo || ''}`)) continue;
-    reversed.set(r.alipay_order_no, (reversed.get(r.alipay_order_no) || 0n) + cents);
+    if (r.direction === '收入' || !r.alipay_order_no || String(r.type || '').trim() === '服务费') continue;
+    const value = parse(r.trans_amount);
+    if (value === null) { unknown.add(r.alipay_order_no); continue; }
+    reversed.set(r.alipay_order_no, (reversed.get(r.alipay_order_no) || 0n) + value.cents);
   }
   const rows = [];
   for (const r of records) {
-    let cents;
-    try { cents = toCents(String(r.trans_amount ?? '')); } catch { continue; }
-    if (r.direction !== '收入' || cents <= 0n) continue;
-    if (amount !== null && cents !== amount) continue;
+    const value = parse(r.trans_amount);
+    if (r.direction !== '收入' || value === null || value.negative || value.cents <= 0n) continue;
+    if (amount !== null && value.cents !== amount) continue;
     if (!payerMatches(r.other_account)) continue;
+    const order = r.alipay_order_no || null;
     rows.push({
-      paid_at: r.trans_dt, amount: formatCents(cents), payer: r.other_account, trade_no: r.alipay_order_no || null,
+      paid_at: r.trans_dt, amount: formatCents(value.cents), payer: r.other_account || null, trade_no: order,
       order: r.merchant_order_no || null, log_id: r.account_log_id || null, type: r.type || null, memo: r.trans_memo || null,
-      direction: r.direction, refund_amount: formatCents(reversed.get(r.alipay_order_no) || 0n),
+      direction: r.direction,
+      refund_amount: order === null || unknown.has(order) ? null : formatCents(reversed.get(order) || 0n),
     });
   }
   return rows.sort((a, b) => String(b.paid_at).localeCompare(String(a.paid_at)));
@@ -82,12 +89,15 @@ async function run(ctx) {
     const warnings = [];
     if (missing.length || store.badLines) warnings.push('Archive coverage is incomplete; no match is not proof of nonpayment.');
     if (to > day) {
-      live = { from: day, to_exclusive: to, complete: false, sells: null, transfers: null, ledger: null, errors: {} };
+      live = { from: day, ledger_from: from < day ? (addDays(day, -1) > from ? addDays(day, -1) : from) : day, to_exclusive: to, complete: false, sells: null, transfers: null, ledger: null, errors: {} };
       // Preserve successful evidence even when another endpoint is unavailable.
       // Balance/deposit/withdraw queries cannot identify a customer's payment.
       for (const kind of ['sell', 'transfer', 'accountlog']) {
         try {
-          const { records } = await queryOnline({ kind, from: day, to });
+          // The ledger also reads yesterday when asked: a transfer at 23:55 asked about at 00:02 is
+          // not in yesterday's funds bill yet (T+1). Rows seen twice share ids with the funds bill.
+          const since = kind === 'accountlog' && from < day ? (addDays(day, -1) > from ? addDays(day, -1) : from) : day;
+          const { records } = await queryOnline({ kind, from: since, to });
           if (kind === 'sell') {
             live.latest_sell_at = records.reduce((latest, r) => r.gmt_pay > latest ? r.gmt_pay : latest, '');
             live.sells = records

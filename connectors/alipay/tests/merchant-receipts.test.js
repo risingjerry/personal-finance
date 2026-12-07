@@ -193,7 +193,9 @@ test('live ledger lists incoming friend transfers the sell/transfer APIs miss, w
   assert.equal(ledger[0].trade_no, 'T-friend');
   assert.equal(ledger[0].payer, '**钵(522***@sina.cn)');
   assert.equal(ledger[0].type, '转账');
-  assert.ok(calls.some((c) => c.method === METHOD.accountlog && c.biz.start_time === '2026-11-02 00:00:00' && !('type' in c.biz)));
+  // Asked from yesterday: the ledger reads yesterday too (pay 23:55, ask 00:02); sells stay today-only.
+  assert.ok(calls.some((c) => c.method === METHOD.accountlog && c.biz.start_time === '2026-11-01 00:00:00' && !('type' in c.biz)));
+  assert.ok(calls.filter((c) => c.method === METHOD.sell).every((c) => c.biz.start_time === '2026-11-02 00:00:00'));
   assert.match(res.data.warnings.at(-1), /ledger/);
 });
 
@@ -207,4 +209,39 @@ test('a failing ledger query keeps sells and reports the error', async (t) => {
   assert.equal(res.data.live.ledger, null);
   assert.equal(res.data.live.errors.accountlog, 'ledger down');
   assert.deepEqual(res.data.live.sells, []);
+});
+
+test('ledger refunds: fee only by type, refund memo mentioning 服务费 still counts, unknown is null', async (t) => {
+  const row = (o) => ({ account_log_id: o.id, alipay_order_no: o.no, trans_dt: '2026-11-02 10:00:00', trans_amount: o.amt, direction: o.dir, other_account: o.who ?? '**甲(1***)', type: o.type, trans_memo: o.memo });
+  const { home } = fixture(t, { liveLedger: [
+    row({ id: 'A1', no: 'A', amt: '100.00', dir: '收入', type: '交易' }),
+    row({ id: 'A2', no: 'A', amt: '-100.00', dir: '支出', type: '退款', memo: '退技术服务费' }),
+    row({ id: 'B1', no: 'B', amt: '100.00', dir: '收入', type: '交易' }),
+    row({ id: 'B2', no: 'B', amt: ' -1.00 ', dir: '支出', type: '退款' }),
+    row({ id: 'B3', no: 'B', amt: '-0.60', dir: '支出', type: '服务费', memo: '服务费[B]' }),
+    row({ id: 'C1', no: 'C', amt: '100.00', dir: '收入', type: '交易' }),
+    row({ id: 'C2', no: 'C', amt: 'n/a', dir: '支出', type: '退款' }),
+    row({ id: 'D1', no: '', amt: '100.00', dir: '收入', type: '转账', who: '' }),
+  ] });
+  const res = await receipts({ home, flags: { amount: '100' }, log: () => {} });
+  const by = Object.fromEntries(res.data.live.ledger.map((r) => [r.log_id, r]));
+  assert.equal(by.A1.refund_amount, '100.00');
+  assert.equal(by.B1.refund_amount, '1.00');
+  assert.equal(by.C1.refund_amount, null);
+  assert.equal(by.D1.refund_amount, null);
+  assert.equal(by.D1.payer, null);
+  assert.equal(by.D1.trade_no, null);
+});
+
+test('paging refuses a missing or zero total next to rows instead of stopping after page 1', async (t) => {
+  for (const total of [undefined, '0']) await t.test(`total_size=${total}`, async (t) => {
+    const { home } = fixture(t);
+    t.mock.method(GatewayClient.prototype, 'call', async (method) => {
+      if (method === METHOD.accountlog) return { code: '10000', total_size: total, detail_list: [{ account_log_id: 'x', trans_amount: '1.00', direction: '收入', trans_dt: '2026-11-02 10:00:00' }] };
+      return { code: '10000', total_size: '0', detail_list: [], bill_download_url: 'https://example.alipay.com/x.zip' };
+    });
+    const res = await receipts({ home, flags: { from: '2026-11-02', amount: '1' }, log: () => {} });
+    assert.equal(res.data.live.ledger, null);
+    assert.match(res.data.live.errors.accountlog, /total_size/);
+  });
 });
