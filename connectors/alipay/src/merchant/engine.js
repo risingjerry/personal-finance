@@ -144,11 +144,11 @@ async function onlineWindow({ client, kind, start, end }) {
     if (detail.length && seenPages.has(digest)) throw new CliError(codes.INTERNAL, 'provider repeated a page; refusing an incomplete result');
     seenPages.add(digest);
     // A missing or zero total next to rows would end paging after page 1 and silently drop the rest.
-    if (result.total_size === undefined || result.total_size === null || result.total_size === '') {
-      throw new CliError(codes.INTERNAL, `${kind} query returned no total_size; refusing a possibly incomplete result`);
-    }
+    const noTotal = result.total_size === undefined || result.total_size === null || result.total_size === '';
+    if (noTotal && !detail.length && rows.length === 0) break;   // an empty day may come without a total
+    if (noTotal) throw new CliError(codes.INTERNAL, `${kind} query returned no total_size; refusing a possibly incomplete result`);
     const reported = Number(result.total_size);
-    if (!Number.isFinite(reported) || (reported === 0 && detail.length)) {
+    if (!Number.isFinite(reported) || reported < rows.length + detail.length) {
       throw new CliError(codes.INTERNAL, `${kind} query reported total_size ${result.total_size} next to ${detail.length} rows`);
     }
     if (total !== null && total !== reported) throw new CliError(codes.INTERNAL, 'provider total changed during pagination');

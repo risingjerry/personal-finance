@@ -25,15 +25,19 @@ function ledgerIncome(records, amount, payerMatches) {
   const parse = (value) => {
     const text = String(value ?? '').trim();
     const negative = text.startsWith('-');
-    try { return { cents: toCents(negative ? text.slice(1).trim() : text), negative }; } catch { return null; }
+    try {
+      const cents = toCents(negative ? text.slice(1).trim() : text);
+      return cents < 0n ? null : { cents, negative };
+    } catch { return null; }
   };
   const reversed = new Map();
   const unknown = new Set();
   for (const r of records) {
-    if (r.direction === '收入' || !r.alipay_order_no || String(r.type || '').trim() === '服务费') continue;
+    const key = String(r.alipay_order_no ?? '').trim();
+    if (r.direction === '收入' || !key || String(r.type || '').trim() === '服务费') continue;
     const value = parse(r.trans_amount);
-    if (value === null) { unknown.add(r.alipay_order_no); continue; }
-    reversed.set(r.alipay_order_no, (reversed.get(r.alipay_order_no) || 0n) + value.cents);
+    if (value === null) { unknown.add(key); continue; }
+    reversed.set(key, (reversed.get(key) || 0n) + value.cents);
   }
   const rows = [];
   for (const r of records) {
@@ -41,7 +45,7 @@ function ledgerIncome(records, amount, payerMatches) {
     if (r.direction !== '收入' || value === null || value.negative || value.cents <= 0n) continue;
     if (amount !== null && value.cents !== amount) continue;
     if (!payerMatches(r.other_account)) continue;
-    const order = r.alipay_order_no || null;
+    const order = String(r.alipay_order_no ?? '').trim() || null;
     rows.push({
       paid_at: r.trans_dt, amount: formatCents(value.cents), payer: r.other_account || null, trade_no: order,
       order: r.merchant_order_no || null, log_id: r.account_log_id || null, type: r.type || null, memo: r.trans_memo || null,

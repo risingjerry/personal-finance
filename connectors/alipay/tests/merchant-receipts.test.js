@@ -245,3 +245,22 @@ test('paging refuses a missing or zero total next to rows instead of stopping af
     assert.match(res.data.live.errors.accountlog, /total_size/);
   });
 });
+
+test('an empty day without total_size is empty, not an error; a total below the rows seen is refused', async (t) => {
+  await t.test('empty', async (t) => {
+    const { home } = fixture(t);
+    t.mock.method(GatewayClient.prototype, 'call', async () => ({ code: '10000', bill_download_url: 'https://example.alipay.com/x.zip' }));
+    const res = await receipts({ home, flags: { from: '2026-11-02', amount: '1' }, log: () => {} });
+    assert.deepEqual(res.data.live.ledger, []);
+    assert.deepEqual(res.data.live.errors, {});
+  });
+  await t.test('total below rows', async (t) => {
+    const { home } = fixture(t);
+    const row = (id) => ({ account_log_id: id, trans_amount: '1.00', direction: '收入', trans_dt: '2026-11-02 10:00:00' });
+    t.mock.method(GatewayClient.prototype, 'call', async (method) => method === METHOD.accountlog
+      ? { code: '10000', total_size: '1', detail_list: [row('a'), row('b')] }
+      : { code: '10000', total_size: '0', detail_list: [], bill_download_url: 'https://example.alipay.com/x.zip' });
+    const res = await receipts({ home, flags: { from: '2026-11-02', amount: '1' }, log: () => {} });
+    assert.equal(res.data.live.ledger, null);
+  });
+});
