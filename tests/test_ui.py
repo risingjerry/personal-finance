@@ -53,6 +53,7 @@ class UITests(unittest.TestCase):
         self.assertEqual(category_of('瑞幸咖啡', '', 'purchase', 'personal'), '餐饮美食')
         self.assertEqual(category_of('luckin coffee', '', 'purchase', 'personal'), '餐饮美食')
         self.assertEqual(category_of('滴滴出行', '', 'purchase', 'personal'), '出行交通')
+        self.assertEqual(category_of('某国际旅行社', '', 'purchase', 'personal'), '出行交通')
         self.assertEqual(category_of('腾讯云', '', 'purchase', 'personal'), '数码与AI')
         self.assertEqual(category_of('张三', '', 'p2p', 'personal'), '人情与转账')
         self.assertEqual(category_of('客户', '', 'income', 'business'), '生意往来')
