@@ -1,0 +1,92 @@
+import json
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+import _env
+from pfin.store import connect
+from pfin.ui import category_of, create_server
+
+
+class UITests(unittest.TestCase):
+    def setUp(self):
+        self.c = _env.isolated(sync={'connectors': {}})
+        db = connect(self.c.db)
+        try:
+            db.execute("INSERT INTO documents VALUES ('d1','x','wechat',1)")
+            obs_rows = [
+                ('d1', 'o1', 'taobao', 'taobao-order', 'rk_det', 'stable_id', '2026-12-01', 'UTC+8',
+                 json.dumps({'title': '示例键盘', 'merchant': '某旗舰店', 'amount': '299.00', 'status': '交易成功'})),
+                ('d1', 'o2', 'binance', 'account_ledger', 'rk_inv', 'stable_id', '2026-12-02 10:00:00', 'UTC+8',
+                 json.dumps({'操作': 'Realized Profit and Loss', '币种': 'USDT', '变更': '12.50', '时间': '2026-12-02 10:00:00'})),
+            ]
+            db.executemany('INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?)', obs_rows)
+            ev_rows = [
+                ('ev:1', 'purchase', 'personal', None, 'default', '2026-12-01T12:00:00+08:00', 1, '299.00', -1, 'wechat', '淘宝某旗舰店', '示例键盘', 0, None, None),
+                ('ev:2', 'purchase', 'personal', None, 'rule 1', '2026-12-02T12:00:00+08:00', 1, '50.00', -1, 'wechat', '瑞幸咖啡', '拿铁', 0, None, None),
+                ('ev:3', 'income', 'business', 'shop', 'account default', '2026-12-03T12:00:00+08:00', 1, '1000.00', 1, 'alipay:work', '客户', '订单', 0, None, None),
+                ('ev:4', 'purchase', 'personal', None, 'default', '2026-12-04T12:00:00+08:00', 1, '80.00', -1, 'wechat', '已退商户', '退款测试', 1, None, None),
+                ('ev:5', 'internal', 'personal', None, 'rule 2', '2026-12-05T12:00:00+08:00', 1, '880.00', -1, 'bocom:1234', '贷款还款', '还款', 0, None, '45.12'),
+            ]
+            db.executemany('INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', ev_rows)
+            db.execute("INSERT INTO links VALUES ('ev:1','rk_det','taobao','taobao-order','detail','amount+time')")
+            db.commit()
+        finally:
+            db.close()
+
+        self.srv = create_server(port=0)
+        self.base = f'http://127.0.0.1:{self.srv.server_address[1]}'
+        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def get(self, path):
+        with urllib.request.urlopen(self.base + path, timeout=5) as resp:
+            return resp.status, resp.read().decode('utf-8')
+
+    def test_categories(self):
+        self.assertEqual(category_of('重医附一院', '门诊', 'purchase', 'personal'), '医疗健康')
+        self.assertEqual(category_of('瑞幸咖啡', '', 'purchase', 'personal'), '餐饮美食')
+        self.assertEqual(category_of('滴滴出行', '', 'purchase', 'personal'), '出行交通')
+        self.assertEqual(category_of('腾讯云', '', 'purchase', 'personal'), '数码与AI')
+        self.assertEqual(category_of('张三', '', 'p2p', 'personal'), '人情与转账')
+        self.assertEqual(category_of('客户', '', 'income', 'business'), '生意往来')
+
+    def test_html_and_endpoints(self):
+        code, html = self.get('/')
+        self.assertEqual(code, 200)
+        self.assertIn('pfin 本地财务总览', html)
+
+        code, raw = self.get('/api/overview?period=2026-12')
+        self.assertEqual(code, 200)
+        ov = json.loads(raw)
+        # Refunded ev:4 excluded; personal expense = 299 + 50 = 349.00; interest split into personal_fee
+        self.assertEqual(ov['kpis']['personal_expense'], '349.00')
+        self.assertEqual(ov['kpis']['personal_fee'], '45.12')
+        self.assertEqual(ov['kpis']['business_income'], '1000.00')
+        self.assertEqual(ov['kpis']['unclassified_count'], 1)
+
+        code, raw = self.get('/api/events?period=2026-12&category=%E7%BD%91%E8%B4%AD%E6%97%A5%E7%94%A8')
+        ev = json.loads(raw)
+        self.assertEqual(ev['total'], 1)
+        self.assertEqual(ev['items'][0]['links'][0]['detail']['title'], '示例键盘')
+
+        code, raw = self.get('/api/invest')
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(raw)['binance']['result_usd_stable'], '12.50')
+
+        code, raw = self.get('/api/health')
+        self.assertEqual(code, 200)
+        self.assertIn('storage', json.loads(raw))
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self.get('/nope')
+        self.assertEqual(ctx.exception.code, 404)
+
+
+if __name__ == '__main__':
+    unittest.main()

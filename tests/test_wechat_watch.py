@@ -7,8 +7,13 @@ class WatchFilterTests(unittest.TestCase):
  def test_notice_chats_transfers_and_gaps_trigger(self):
   self.assertTrue(W.relevant(msg('gh_3dfda90e39d6')))          # 微信支付
   self.assertTrue(W.relevant(msg('gh_4496ecf4647e')))          # 买单吧
+  self.assertTrue(W.relevant(msg('gh_7aa751c79952')))          # 信用卡还款
   self.assertTrue(W.relevant(msg('wxid_x',49,2000)))           # transfer card in a chat
   self.assertTrue(W.relevant({'event':'gap','data':{'chat':'gh_3dfda90e39d6'}}))
+ def test_extra_config_bank_chat_triggers(self):
+  _env.isolated(wechat_notice_chats={'gh_demo_bank':'bank_notice'})
+  self.assertTrue(W.relevant(msg('gh_demo_bank')))
+  self.assertTrue(W.relevant({'event':'gap','data':{'chat':'gh_demo_bank'}}))
  def test_ordinary_chat_and_group_messages_do_not(self):
   self.assertFalse(W.relevant(msg('wxid_x')))
   self.assertFalse(W.relevant(msg('123@chatroom',3)))

@@ -35,6 +35,8 @@ class Config:
   self.wechat_client=c.get('wechat_client')
   # Optional Unix socket of a resident WeChat read service; wechat_watch subscribes to it instead of starting a reader.
   self.wechat_event_socket=c.get('wechat_event_socket')
+  # Extra WeChat official/service account chats to watch: {"gh_...": "bank_notice" | "credit_repay_mini" | ...}.
+  self.wechat_notice_chats=c.get('wechat_notice_chats',{})
   self.phone_out=c.get('phone_out')
   self.python=c.get('python')
   # Raw folders filled by a connector run with other arguments: folder -> {"connector", "args", "account"}

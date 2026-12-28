@@ -8,6 +8,7 @@
   pfin library               regenerate the browsable library/ (one jsonl per dataset)
   pfin invest                 investing book from exchange records
   pfin health                 connector logins, ledger freshness, WeChat report gaps, storage bloat
+  pfin ui                     open read-only local web dashboard on 127.0.0.1
   pfin sync                   one round of collect -> import -> resolve -> library; --install for the one scheduled job
   pfin connectors             every connector, the raw folders it fills, their schedule and login state
   pfin status [FOLDER]        a connector's login status (--online asks the platform once)
@@ -99,6 +100,11 @@ def cmd_health(a):
  if not r['ok']:sys.exit(1)
 
 
+def cmd_ui(a):
+ from .ui import serve
+ serve(port=a.port,open_browser=not a.no_open)
+
+
 def cmd_sync(a):
  from . import sync
  if a.install:print(sync.install(a.interval,dry_run=a.dry_run));return
@@ -150,6 +156,7 @@ def main(argv=None):
  sub=p.add_subparsers(dest='cmd',required=True)
  for n in ('import','rebuild','coverage','sources','library','invest'):sub.add_parser(n)
  h=sub.add_parser('health');h.add_argument('--json',action='store_true')
+ u=sub.add_parser('ui');u.add_argument('--port',type=int,default=8765);u.add_argument('--no-open',action='store_true')
  y=sub.add_parser('sync');y.add_argument('--now',action='store_true',help='ignore every command\'s minimum interval');y.add_argument('--json',action='store_true')
  y.add_argument('--install',action='store_true');y.add_argument('--uninstall',action='store_true');y.add_argument('--interval',type=int,default=600);y.add_argument('--dry-run',action='store_true')
  sub.add_parser('connectors')

@@ -11,7 +11,7 @@ Read-only on WeChat. Run: python3 -m pfin.collectors.wechat_watch
 """
 import datetime,json,os,socket,subprocess,sys,threading,time
 from ..config import cfg
-from .wechat_notices import CHATS,reader
+from .wechat_notices import notice_chats,reader
 QUIET=3.0  # seconds without new relevant events before ingesting (cards often arrive in bursts)
 TRANSFER_SUBTYPES={2000,2001}  # 微信转账 / 红包 app messages
 PING_IDLE=300.0  # quiet seconds on the socket before checking the service still answers
@@ -21,11 +21,11 @@ def log(msg):print(datetime.datetime.now(cfg().tz).strftime('%F %T'),msg,flush=T
 
 
 def relevant(ev):
- d=ev.get('data') or {};chat=d.get('chat') or ''
- if ev.get('event')=='gap':return chat in CHATS or chat=='brandservicesessionholder'
+ d=ev.get('data') or {};chat=d.get('chat') or '';watched=notice_chats()
+ if ev.get('event')=='gap':return chat in watched or chat=='brandservicesessionholder'
  if ev.get('event')!='message':return False
  m=d.get('message') or {}
- return chat in CHATS or (m.get('kind')==49 and m.get('subtype') in TRANSFER_SUBTYPES)
+ return chat in watched or (m.get('kind')==49 and m.get('subtype') in TRANSFER_SUBTYPES)
 
 
 def ping(path):

@@ -29,6 +29,7 @@ LAYOUT=[
  ('phone','bocom-card','credit/bocom-credit/app-bill'),
  ('bank_sms','bocom-(credit_.*|statement)','credit/bocom-credit/sms-{dataset}'),
  ('wechat_notices','card_alert|weekly_statement','credit/bocom-credit/wechat-{dataset}'),
+ ('wechat_notices','bank_alert','banks/wechat-bank-alerts'),
  ('phone','huabei-bill','credit/huabei/app-bill'),
  ('phone','meituan_yuefu-bill','credit/meituan-yuefu/app-bill'),
  ('phone','douyin_yuefu-bill','credit/douyin-yuefu/app-bill'),

@@ -8,7 +8,7 @@ from ..model import Dataset,Source,observation
 from ..util import money,when
 from ..collectors.wechat_notices import parse as parse_card
 
-SIGNALS={'payment','refund','card_alert','transfer','red_packet','red_packet_refund','transfer_refund','withdrawal','credit_repayment','income'}
+SIGNALS={'payment','refund','card_alert','bank_alert','transfer','red_packet','red_packet_refund','transfer_refund','withdrawal','credit_repayment','income'}
 
 
 def parse(path,data):
@@ -31,6 +31,7 @@ def normalize(k,p,row):
  sign=1 if k in ('refund','red_packet_refund','transfer_refund','income') or p.get('direction')=='incoming' else -1
  side=0
  if k=='card_alert':sign=1 if '退' in str(p.get('txn_type')) else -1
+ if k=='bank_alert':sign={'in':1,'out':-1}.get(p.get('flow'),0)
  if k=='transfer':
   sign=0  # one transfer yields several stage cards; matching ignores the side
   # Used only when the card itself becomes the event: 'flow' on the accepted card, else who sent the card.
@@ -39,8 +40,10 @@ def normalize(k,p,row):
  ids={p['trans_id']} if p.get('trans_id') else set()
  if p.get('transfer_id'):ids.add('wxtransfer:'+str(p['transfer_id']))
  if k=='withdrawal' and p.get('withdraw_time'):ids.add('wxwithdraw:'+p['withdraw_time'])
- # 买单吧 alerts are about a credit card; everything else moves WeChat balance or a card bound to it.
- account=f"bocom-credit:{p.get('card')}" if k=='card_alert' else 'wechat'
+ # 买单吧 alerts are about a credit card; generic bank_alert tags the bank/card; everything else is WeChat.
+ if k=='card_alert':account=f"bocom-credit:{p.get('card')}"
+ elif k=='bank_alert':account=f"bank:{p.get('card')}" if p.get('card') else 'bank'
+ else:account='wechat'
  return observation(row,layer='signal',role='signal',account=account,card=p.get('card'),at=at,has_time=has,amount=money(p.get('amount')),sign=sign,
   counterparty=cfg().contacts.get(p.get('chat')) or p.get('peer') or p.get('merchant') or p.get('title'),title=p.get('description'),method=p.get('method'),ids=ids,
   channel='wechat',evidence='notice',kind_hint=k,side=side,chat=p.get('chat'))

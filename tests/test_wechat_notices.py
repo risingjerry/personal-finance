@@ -83,3 +83,16 @@ class MoreCardKindsTests(unittest.TestCase):
             self.assertEqual(res,{'added':1,'total':2})
             self.assertEqual(json.loads(cp.read_text()),{'wxid_old':'自定义备注','wxid_new':'李四'})
             self.assertEqual(stat.S_IMODE(os.stat(cp).st_mode),0o600)
+    def test_credit_repay_mini_and_generic_bank_notice_parsers(self):
+        from pfin.collectors.wechat_notices import parse, notice_chats
+        from pfin.sources.wechat_notices import normalize
+        st=parse('credit_repay_mini',{'title':'信用卡账单提醒','description':'信用卡号:交通银行(1234) 账单金额:人民币¥6799.97 最后还款日:2026年12月27日'})
+        self.assertEqual((st['kind'],st['bank'],st['card'],st['amount']),('statement_notice','交通银行','1234','6799.97'))
+        due=parse('credit_repay_mini',{'title':'还款提醒','description':'信用卡号:交通银行(1234) 本期未还金额:人民币¥500.00 最后还款日:2026年12月27日'})
+        self.assertEqual((due['kind'],due['amount']),('repayment_due','500.00'))
+        ba=parse('bank_notice',{'title':'动账提醒','description':'您尾号4321的卡支出人民币88.50元，交易商户:某咖啡，账户余额1000.00元'})
+        self.assertEqual((ba['kind'],ba['flow'],ba['card'],ba['amount'],ba['merchant']),('bank_alert','out','4321','88.50','某咖啡'))
+        obs=normalize('bank_alert',{'occurred':'2026-12-28T10:00:00+08:00',**ba},{'source':'wechat_notices','dataset':'bank_alert','record_key':'ba1'})
+        self.assertEqual((obs['account'],obs['sign'],str(obs['amount']),obs['counterparty']),('bank:4321',-1,'88.50','某咖啡'))
+        _env.isolated(wechat_notice_chats={'gh_demo_bank':'bank_notice'})
+        self.assertEqual(notice_chats()['gh_demo_bank'],'bank_notice')

@@ -3,8 +3,13 @@
 import argparse,datetime,json,os,re,subprocess,sys,time
 from pathlib import Path
 from ..config import cfg
-CHATS={'gh_3dfda90e39d6':'wechat_pay','gh_4496ecf4647e':'bocom_card'}
+CHATS={'gh_3dfda90e39d6':'wechat_pay','gh_4496ecf4647e':'bocom_card','gh_7aa751c79952':'credit_repay_mini'}
 BJ=datetime.timezone(datetime.timedelta(hours=8))
+
+def notice_chats():
+ """Built-in notice service accounts merged with private config.json 'wechat_notice_chats'."""
+ extra=getattr(cfg(),'wechat_notice_chats',None) or {}
+ return {**CHATS,**extra}
 def reader():
  r=cfg().wechat_reader
  if not r:sys.exit('config.json "wechat_reader" is not set: the command that reads the local WeChat database')
@@ -15,7 +20,7 @@ def cli(*args):
  if not d.get('ok'):e=d.get('error') or {};raise RuntimeError(f"wechat reader {args[0]} failed: {e.get('code')} {(e.get('details') or {}).get('diagnostic','')}")
  return d['data']
 def yuan(text,label):
- m=re.search(label+r'[:：]?\s*[¥￥]?\s*([0-9][0-9,]*\.?[0-9]*)',text or '')
+ m=re.search(label+r'[:：]?\s*(?:人民币)?\s*[¥￥]?\s*([0-9][0-9,]*\.?[0-9]*)',text or '')
  return m[1].replace(',','') if m else None
 
 def parse(channel,f):
@@ -82,6 +87,27 @@ def parse(channel,f):
    t=re.search(r'交易类型[:：](\S+)',des);c=re.search(r'交易卡号[:：](\S+)',des)
    return {'kind':'card_alert','amount':yuan(des,'交易金额'),'txn_type':t[1] if t else None,'card':c[1][-4:] if c else None,'txn_time':(re.search(r'交易时间[:：](\d{4}年\d{2}月\d{2}日 \d{2}:\d{2})',des) or [None,None])[1]}
   if '周账单' in title:return {'kind':'weekly_statement','amount':yuan(des,'消费总金额')}
+ if channel=='credit_repay_mini':
+  bank_card=re.search(r'信用卡号[:：]\s*([^(\s（]+)\((\d{4})\)',des)
+  bank=bank_card[1] if bank_card else None;card_no=bank_card[2] if bank_card else None
+  due=(re.search(r'最后还款日[:：]\s*(\S+)',des) or [None,None])[1]
+  if title=='信用卡账单提醒':
+   return {'kind':'statement_notice','bank':bank,'card':card_no,'amount':yuan(des,'账单金额'),'due_date':due}
+  if title in ('还款提醒','信用卡最后还款日通知'):
+   return {'kind':'repayment_due','bank':bank,'card':card_no,'amount':yuan(des,'本期未还金额'),'due_date':due}
+  return {'kind':'info'}
+ if channel=='bank_notice':
+  if re.search(r'验证码|动态密码|校验码',title+des):return {'kind':'info'}
+  amt=yuan(des,'(?:交易金额|金额|人民币|支出|收入|消费|转出|转入|扣款)') or yuan(title,'(?:交易|支出|收入|消费)')
+  if not amt:return {'kind':'info'}
+  card_m=re.search(r'(?:尾号|卡号|账户)[^\d]{0,6}(\d{4})',des) or re.search(r'\((\d{4})\)',des)
+  bal=yuan(des,'(?:当前余额|账户余额|活期余额|交易后余额|余额)')
+  txn_m=re.search(r'(?:交易类型|摘要|业务类型)[:：]?\s*([^\s，,。]+)',des)
+  txn_type=txn_m[1] if txn_m else None
+  merchant_m=re.search(r'(?:交易商户|商户名称|对方户名|交易场所)[:：]?\s*([^\s，,。]+)',des)
+  flow='in' if re.search(r'转入|存入|收入|退款|退货|入账|到账',title+' '+des) else 'out' if re.search(r'支出|消费|转出|扣款|支付|取款|取现|代扣',title+' '+des) else None
+  return {'kind':'bank_alert','amount':amt,'flow':flow,'card':card_m[1] if card_m else None,'txn_type':txn_type,
+          'merchant':merchant_m[1] if merchant_m else txn_type,'balance':bal}
  if channel=='wechat_chat':
   out=f.get('direction')=='outgoing'
   if f.get('subtype')==2000 and f.get('transfer'):
@@ -117,11 +143,11 @@ def card(chat,channel,ref,peer=None):
  return c
 
 def _inbox_items(since=None):
- items=[];offset=0
+ items=[];offset=0;watched=notice_chats()
  while True:
   d=cli('inbox','--source','main','--include-hidden','--no-exclude-muted','--limit','200','--offset',str(offset))
   for i in d['items']:
-   if i['chat_class'] in ('direct','group') and i['chat'] not in CHATS and (since is None or i['last_time']>=since):
+   if i['chat_class'] in ('direct','group') and i['chat'] not in watched and (since is None or i['last_time']>=since):
     items.append(i)
   if not d.get('next_offset') or len(d['items'])<200:return items
   offset=d['next_offset']
@@ -175,7 +201,7 @@ def run(days,raw=None,state_path=None):
  if any(ch not in cfg().contacts for ch in new_peers):
   try:sync_contacts(known=new_peers)
   except (OSError,RuntimeError,ValueError):pass
- for chat,channel in CHATS.items():
+ for chat,channel in notice_chats().items():
   rows=collect(chat,state.get(chat),floor)
   for i in rows:
    if 'message_ref' not in i:raise RuntimeError('history row without message_ref; refusing partial save')
