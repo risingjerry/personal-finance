@@ -42,11 +42,25 @@ class AlipayConnectorTests(unittest.TestCase):
     def test_merchant_funds_use_their_own_file_names(self):
         ok = json.dumps({"ok": True, "data": {}})
         listed = json.dumps({"ok": True, "data": {"items": [FUND]}})
-        code, out = self.run_fetch(["--merchant"], [proc(ok), proc(listed)])
+        out = Path(tempfile.mkdtemp())
+        with mock.patch("connectors.alipay._node", side_effect=[proc(ok), proc(listed)]) as node, mock.patch("sys.stdout"):
+            code = main(CONNECTOR, ["fetch", "--out", str(out), "--merchant"])
         self.assertEqual(code, 0)
+        list_call = node.call_args_list[1].args[1:]
+        self.assertIn("--from", list_call)
         row = json.loads(next(out.glob("alipay-merchant-rows-*.jsonl")).read_text().splitlines()[0])
         self.assertEqual((row["source"], row["direction"], row["amount"]), ("alipay-merchant", "in", "50.00"))
         self.assertTrue(list(out.glob("alipay-merchant-funds-*.json")))
+
+    def test_merchant_full_omits_from_filter(self):
+        ok = json.dumps({"ok": True, "data": {}})
+        listed = json.dumps({"ok": True, "data": {"items": [FUND]}})
+        out = Path(tempfile.mkdtemp())
+        with mock.patch("connectors.alipay._node", side_effect=[proc(ok), proc(listed)]) as node, mock.patch("sys.stdout"):
+            code = main(CONNECTOR, ["fetch", "--out", str(out), "--merchant", "--full"])
+        self.assertEqual(code, 0)
+        list_call = node.call_args_list[1].args[1:]
+        self.assertNotIn("--from", list_call)
 
     def test_expired_login_is_exit_3(self):
         need = json.dumps({"ok": False, "error": {"code": "need_login"}})

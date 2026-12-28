@@ -29,6 +29,31 @@ def _binance_kind(h):
  return 'account_ledger'
 
 
+def _api_rows(source,path,data):
+ if path.suffix!='.json':return
+ try:d=json.loads(data)
+ except ValueError:return
+ if not isinstance(d,dict):return
+ api_path=d.get('path');body=d.get('data')
+ if source=='binance':
+  if api_path=='/sapi/v1/pay/transactions' and isinstance(body,dict):
+   for i,row in enumerate(body.get('data') or []):yield 'pay',f'data:{i}',row,'UTC epoch ms'
+  elif api_path=='/api/v3/myTrades' and isinstance(body,list):
+   for i,row in enumerate(body):yield 'spot_fills_api',f'data:{i}',row,'UTC epoch ms'
+  elif path.name.startswith('hisrec-') and api_path=='/sapi/v1/capital/deposit/hisrec' and isinstance(body,list):
+   for i,row in enumerate(body):yield 'deposits_api',f'data:{i}',row,'UTC epoch ms'
+  elif path.name.startswith('history-') and api_path=='/sapi/v1/capital/withdraw/history' and isinstance(body,list):
+   for i,row in enumerate(body):yield 'withdrawals_api',f'data:{i}',row,'UTC'
+  elif path.name.startswith('income-') and api_path=='/fapi/v1/income' and isinstance(body,list):
+   for i,row in enumerate(body):yield 'futures_income_api',f'data:{i}',row,'UTC epoch ms'
+  elif path.name.startswith('listUserOrderHistory-') and api_path=='/sapi/v1/c2c/orderMatch/listUserOrderHistory' and isinstance(body,dict):
+   for i,row in enumerate(body.get('data') or []):yield 'c2c_api',f'data:{i}',row,'UTC epoch ms'
+ elif source=='bitget':
+  if path.name.startswith('fills-') and api_path=='/api/v3/trade/fills' and isinstance(body,dict):
+   rows=(body.get('data') or {}).get('list') or []
+   for i,row in enumerate(rows):yield 'fills_api',f'data:{i}',row,'UTC epoch ms'
+
+
 def _csv_parse(source,kind_of):
  def parse(path,data):
   for member,blob in csv_files(path,data):
@@ -44,31 +69,32 @@ def _csv_parse(source,kind_of):
    for index,row in rows:
     k=json.dumps(row,ensure_ascii=False,sort_keys=True);seen[k]=seen.get(k,0)+1;row['_repeat']=seen[k]
     yield kind,f'{member}:row:{index}',row,tz
-  if path.suffix=='.json' and path.name.startswith(('transactions-','myTrades-')):
-   d=json.loads(data)
-   if d.get('path')=='/sapi/v1/pay/transactions':
-    for i,row in enumerate(d['data']['data']):yield 'pay',f'data:{i}',row,'UTC epoch ms'
-   elif d.get('path')=='/api/v3/myTrades':
-    for i,row in enumerate(d['data']):yield 'spot_fills_api',f'data:{i}',row,'UTC epoch ms'
+  yield from _api_rows(source,path,data)
  return parse
 
 
 def _keyed(table):
  def identity(dataset,row):
-  keys=table(dataset)
-  if keys and all(str(row.get(k,'')).strip() not in ('','--','无','None') for k in keys):return '|'.join(str(row[k]).strip() for k in keys)
+  for keys in table(dataset):
+   if keys and all(str(row.get(k,'')).strip() not in ('','--','无','None') for k in keys):return '|'.join(str(row[k]).strip() for k in keys)
   if '_repeat' in row:return 'content:'+json.dumps(row,ensure_ascii=False,sort_keys=True)
   return None
  return identity
 
 
+def _spec(mapping):
+ return lambda d:([v] if v and isinstance(v[0],str) else v) if (v:=mapping.get(d)) else []
+
+
 OKX={'c2c':['交易单号'],'orders':['委托ID'],'fills':['交易品种','交易ID'],'trading_bills':['id'],'funding_bills':['id']}
 BINANCE={'fiat_c2c':['订单编号'],'spot_orders':['订单号'],'alpha_orders':['订单号'],'futures_orders':['Order No'],'futures_fills':['Symbol','Trade Id'],
- 'futures_income':['type','Transaction ID'],'pay':['transactionId'],'spot_fills_api':['symbol','id']}
+ 'futures_income':['type','Transaction ID'],'pay':['transactionId'],'spot_fills_api':['symbol','id'],
+ 'deposits_api':[['id'],['txId','coin','amount']],'withdrawals_api':['id'],'futures_income_api':['tranId'],'c2c_api':['orderNumber']}
+BITGET_KEYS={'fills_api':[['tradeId'],['orderId','cTime']]}
 
 SOURCES=[Combined(s) for s in [
  Source('okx',{'*':INVESTING,'c2c':Dataset('detail','detail',skip='superseded by the okx connector okx-c2c-order rows (exact UTC times)')},
-  _csv_parse('okx',_okx_kind),_keyed(lambda d:OKX.get(d,[]))),
- Source('binance',{'*':INVESTING},_csv_parse('binance',_binance_kind),_keyed(lambda d:BINANCE.get(d,[]))),
- Source('bitget',{'*':INVESTING},_csv_parse('bitget',None),_keyed(lambda d:['订单号'] if '历史委托' in d else [])),
+  _csv_parse('okx',_okx_kind),_keyed(_spec(OKX))),
+ Source('binance',{'*':INVESTING},_csv_parse('binance',_binance_kind),_keyed(_spec(BINANCE))),
+ Source('bitget',{'*':INVESTING},_csv_parse('bitget',None),_keyed(lambda d:BITGET_KEYS[d] if d in BITGET_KEYS else ([['订单号']] if '历史委托' in d else []))),
 ]]

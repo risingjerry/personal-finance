@@ -106,21 +106,53 @@ def collect(chat,after,floor):
   before=d['next_before']
  return sorted({(i['create_time'],i['server_id']):i for i in items}.values(),key=lambda i:(i['create_time'],i['server_id']))
 
-def card(chat,channel,ref):
+def card(chat,channel,ref,peer=None):
  m=cli('message-get','--ref',ref)['message'];f=m['content'].get('fields',{})
  c={'chat':chat,'channel':channel,'server_id':m['server_id'],'create_time':m['create_time'],
     'occurred':datetime.datetime.fromtimestamp(m['create_time'],BJ).isoformat(),
     'title':f.get('title'),'description':f.get('description'),'pay_receipt':f.get('pay_receipt')}
- if channel=='wechat_chat':c.update(direction=m['direction'],subtype=m['subtype'],transfer=f.get('transfer'))
+ if channel=='wechat_chat':
+  c.update(direction=m['direction'],subtype=m['subtype'],transfer=f.get('transfer'))
+  if peer and peer!=chat:c['peer']=peer
  return c
 
-def active_chats(since):
- chats=[];offset=0
+def _inbox_items(since=None):
+ items=[];offset=0
  while True:
   d=cli('inbox','--source','main','--include-hidden','--no-exclude-muted','--limit','200','--offset',str(offset))
-  chats+=[i['chat'] for i in d['items'] if i['last_time']>=since and i['chat_class'] in ('direct','group') and i['chat'] not in CHATS]
-  if not d.get('next_offset') or len(d['items'])<200:return chats
+  for i in d['items']:
+   if i['chat_class'] in ('direct','group') and i['chat'] not in CHATS and (since is None or i['last_time']>=since):
+    items.append(i)
+  if not d.get('next_offset') or len(d['items'])<200:return items
   offset=d['next_offset']
+
+def active_chats(since):
+ return [i['chat'] for i in _inbox_items(since)]
+
+def inbox_contacts():
+ """Display names from the local WeChat inbox: {chat: display_name}."""
+ out={}
+ for i in _inbox_items(None):
+  name=str(i.get('display_name') or '').strip()
+  if name and name!=i['chat']:out[i['chat']]=name
+ return out
+
+def sync_contacts(contacts_path=None,known=None):
+ """Add only missing chat -> display_name entries to contacts.json (never overwrite owner edits)."""
+ path=Path(contacts_path) if contacts_path else cfg().home/'contacts.json'
+ existing=json.loads(path.read_text()) if path.exists() else {}
+ found=known if known is not None else inbox_contacts()
+ added=0
+ for chat,name in found.items():
+  name=str(name or '').strip()
+  if chat and name and name!=chat and chat not in existing:
+   existing[chat]=name;added+=1
+ if added or not path.exists():
+  path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+  tmp=path.with_suffix('.tmp')
+  tmp.write_text(json.dumps(existing,ensure_ascii=False,indent=1,sort_keys=True))
+  os.chmod(tmp,0o600);os.replace(tmp,path)
+ return {'added':added,'total':len(existing)}
 
 def run(days,raw=None,state_path=None):
  raw=raw or cfg().raw/'wechat_notices';state_path=state_path or cfg().home/'wechat-notices-state.json'
@@ -128,14 +160,21 @@ def run(days,raw=None,state_path=None):
  cards=[];cursors=dict(state);floor=time.time()-days*86400
  # Transfers and red packets live in ordinary chats; rescan a 10-minute overlap, identities dedupe it.
  started=int(time.time());since=state.get('_chat_scan',floor+600)-600
- failed=[]
- for chat in active_chats(since):
+ failed=[];new_peers={}
+ for item in _inbox_items(since):
+  chat=item['chat']
+  name=str(item.get('display_name') or '').strip()
+  peer=name if name and name!=chat else None
   try:
-   found=[card(chat,'wechat_chat',i['message_ref']) for i in collect(chat,None,since) if i['kind']==49 and i['subtype'] in (2000,2001)]
+   found=[card(chat,'wechat_chat',i['message_ref'],peer=peer) for i in collect(chat,None,since) if i['kind']==49 and i['subtype'] in (2000,2001)]
   except (RuntimeError,KeyError,json.JSONDecodeError,subprocess.TimeoutExpired) as e:failed.append({'chat':chat,'error':str(e)[:200]});continue
   cards.extend(found)
+  if found and peer:new_peers[chat]=peer
  # One unreadable chat keeps the scan window open, so the next run retries the whole window.
  if not failed:cursors['_chat_scan']=started
+ if any(ch not in cfg().contacts for ch in new_peers):
+  try:sync_contacts(known=new_peers)
+  except (OSError,RuntimeError,ValueError):pass
  for chat,channel in CHATS.items():
   rows=collect(chat,state.get(chat),floor)
   for i in rows:
@@ -151,5 +190,5 @@ def run(days,raw=None,state_path=None):
  return {'new_cards':len(cards),'unread_chats':len(failed)}
 
 if __name__=='__main__':
- p=argparse.ArgumentParser();p.add_argument('--days',type=int,default=35,help='first-run backfill window');a=p.parse_args()
- print(json.dumps(run(a.days)))
+ p=argparse.ArgumentParser();p.add_argument('--days',type=int,default=35,help='first-run backfill window');p.add_argument('--sync-contacts',action='store_true',help='add missing chat display names to contacts.json');a=p.parse_args()
+ print(json.dumps(sync_contacts() if a.sync_contacts else run(a.days),ensure_ascii=False))

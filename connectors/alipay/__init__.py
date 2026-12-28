@@ -52,6 +52,7 @@ def add_fetch_args(parser) -> None:
     parser.add_argument("--sync", action="store_true", help="先从支付宝拉最新的官方导出（需要登录有效；只补缺的年份）")
     parser.add_argument("--merchant", action="store_true", help="改读商户账户的资金流水（开放平台接口，T+1，不用扫码）")
     parser.add_argument("--days", type=int, default=7, help="配合 --merchant：同步最近几天，默认 7")
+    parser.add_argument("--full", action="store_true", help="配合 --merchant：导出全部历史商户流水而非仅最近窗口")
 
 
 def fetch(args, jar):
@@ -62,7 +63,10 @@ def fetch(args, jar):
         result = _json(_node(args, "merchant", "sync", "--from", start.isoformat(), "--to", today.isoformat()))
         if not result.get("ok"):
             warnings.append(f"商户流水同步失败，只导出本机已有的：{(result.get('error') or {}).get('code')}")
-        listed = _json(_node(args, "merchant", "list", "--kind", "funds", "--limit", "1000000"))
+        list_args = ["merchant", "list", "--kind", "funds", "--limit", "1000000"]
+        if not getattr(args, "full", False):
+            list_args += ["--from", (start - datetime.timedelta(days=7)).isoformat()]
+        listed = _json(_node(args, *list_args))
         if not listed.get("ok"):
             _raise(listed, "merchant list")
         data = listed.get("data") or {}

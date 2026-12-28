@@ -30,7 +30,9 @@ def connect(path=None,readonly=False):
  if readonly:
   db=sqlite3.connect(f'file:{path}?mode=ro',uri=True);db.row_factory=sqlite3.Row;return db
  path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
- db=sqlite3.connect(path);os.chmod(path,0o600);db.row_factory=sqlite3.Row;db.executescript(SCHEMA);return db
+ db=sqlite3.connect(path);os.chmod(path,0o600);db.row_factory=sqlite3.Row
+ db.execute('PRAGMA journal_mode=WAL');db.execute('PRAGMA synchronous=NORMAL')
+ db.executescript(SCHEMA);return db
 
 
 def record_key(source,dataset,identity,doc,locator):
@@ -71,9 +73,13 @@ def rebuild(path=None,root=None):
  path=Path(path or cfg().db)
  fd,tmp=tempfile.mkstemp(prefix=path.name+'.',suffix='.rebuild',dir=path.parent);os.close(fd);os.unlink(tmp)
  try:
-  db=connect(tmp);n=ingest(db,root);db.close();os.replace(tmp,path);return n
+  db=connect(tmp);n=ingest(db,root)
+  db.execute('PRAGMA wal_checkpoint(TRUNCATE)');db.execute('PRAGMA journal_mode=DELETE');db.close()
+  for suffix in ('-wal','-shm'):Path(str(path)+suffix).unlink(missing_ok=True)
+  os.replace(tmp,path);return n
  finally:
-  if os.path.exists(tmp):os.unlink(tmp)
+  for suffix in ('','-wal','-shm'):
+   if os.path.exists(tmp+suffix):os.unlink(tmp+suffix)
 
 
 def zip_members(data,suffix='.csv'):

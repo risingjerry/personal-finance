@@ -54,6 +54,34 @@ class BitgetTests(unittest.TestCase):
             self.assertEqual(main(CONNECTOR, ["fetch", "--dry-run"]), 0)
         rs.assert_not_called()
 
+    def test_empty_list_skipped_and_snapshot_overwrites(self):
+        import io
+        out = Path(tempfile.mkdtemp())
+        class _Resp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        class _Opener:
+            def __init__(self, body): self.body = body
+            def open(self, req, timeout=30): return _Resp(json.dumps(self.body).encode())
+        with mock.patch("connectors.kit.apikey.read_secret", return_value="x"), \
+                mock.patch("connectors.bitget.reader.opener", return_value=_Opener({"code": "00000", "data": {"list": []}})):
+            c = reader.Client(out)
+            c.get("/api/v3/trade/fills", {"category": "SPOT"}, skip_empty_list=True)
+            self.assertEqual(list(out.glob("fills-*.json")), [])
+            c.get("/api/v3/account/info", snapshot=True)
+            c.get("/api/v3/account/info", snapshot=True)
+            self.assertEqual([p.name for p in out.iterdir()], ["info.json"])
+        with mock.patch("connectors.kit.apikey.read_secret", return_value="x"), \
+                mock.patch("connectors.bitget.reader.opener", return_value=_Opener({"code": "00000", "data": {"list": [{"tradeId": "1"}]}})):
+            c = reader.Client(out)
+            c.get("/api/v3/trade/fills", {"category": "SPOT"}, skip_empty_list=True)
+            files = list(out.glob("fills-*.json"))
+            self.assertEqual(len(files), 1)
+            # cached read returns without opening the network
+            c.op = mock.Mock(side_effect=AssertionError("should use cache"))
+            got = c.get("/api/v3/trade/fills", {"category": "SPOT"}, cache=True, skip_empty_list=True)
+            self.assertEqual(got, {"list": [{"tradeId": "1"}]})
+
 
 if __name__ == "__main__":
     unittest.main()

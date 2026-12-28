@@ -42,7 +42,7 @@ def normalize(k,p,row):
  # 买单吧 alerts are about a credit card; everything else moves WeChat balance or a card bound to it.
  account=f"bocom-credit:{p.get('card')}" if k=='card_alert' else 'wechat'
  return observation(row,layer='signal',role='signal',account=account,card=p.get('card'),at=at,has_time=has,amount=money(p.get('amount')),sign=sign,
-  counterparty=cfg().contacts.get(p.get('chat')) or p.get('merchant') or p.get('title'),title=p.get('description'),method=p.get('method'),ids=ids,
+  counterparty=cfg().contacts.get(p.get('chat')) or p.get('peer') or p.get('merchant') or p.get('title'),title=p.get('description'),method=p.get('method'),ids=ids,
   channel='wechat',evidence='notice',kind_hint=k,side=side,chat=p.get('chat'))
 
 

@@ -67,3 +67,19 @@ class MoreCardKindsTests(unittest.TestCase):
         from pfin.collectors.wechat_notices import parse
         self.assertEqual(parse('bocom_card',{'title':'【最红星期五】消费达标直通5折！','description':'福利'})['kind'],'info')
         self.assertEqual(parse('wechat_pay',{'title':'完全没见过的标题','description':''})['kind'],'other')
+    def test_peer_fallback_and_additive_contact_sync(self):
+        import os, stat
+        from pfin.collectors.wechat_notices import sync_contacts
+        from pfin.sources.wechat_notices import normalize
+        _env.isolated(contacts={'wxid_old':'自定义备注'})
+        obs=normalize('transfer',{'amount':'50.00','occurred':'2026-12-01T10:00:00+08:00','chat':'wxid_new','peer':'李四','stage':'accepted','flow':'in','description':'收到转账50.00元'},{'source':'wechat_notices','dataset':'transfer','record_key':'k1'})
+        self.assertEqual(obs['counterparty'],'李四')
+        obs2=normalize('transfer',{'amount':'50.00','occurred':'2026-12-01T10:00:00+08:00','chat':'wxid_old','peer':'原昵称','stage':'accepted','flow':'in','description':'收到转账50.00元'},{'source':'wechat_notices','dataset':'transfer','record_key':'k2'})
+        self.assertEqual(obs2['counterparty'],'自定义备注')
+        with tempfile.TemporaryDirectory() as t:
+            cp=Path(t)/'contacts.json'
+            cp.write_text(json.dumps({'wxid_old':'自定义备注'},ensure_ascii=False))
+            res=sync_contacts(contacts_path=cp,known={'wxid_old':'覆盖尝试','wxid_new':'李四','wxid_same':'wxid_same'})
+            self.assertEqual(res,{'added':1,'total':2})
+            self.assertEqual(json.loads(cp.read_text()),{'wxid_old':'自定义备注','wxid_new':'李四'})
+            self.assertEqual(stat.S_IMODE(os.stat(cp).st_mode),0o600)

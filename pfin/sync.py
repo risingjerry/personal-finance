@@ -122,6 +122,38 @@ def _connector(name,plan,state,clock,now,found):
  return steps
 
 
+def _maybe_alert(report,state,clock,conf):
+ cmd_cfg=conf.get('alert_command')
+ if not cmd_cfg:return
+ from . import health
+ h=health.assess(now=clock)
+ issues=list(h['issues'])
+ for s in report['steps']:
+  if not s['ok']:
+   issues.append({'code':'step_failed','key':s['step'],'severity':'error','detail':f"{s['step']} 失败：{s.get('detail') or s.get('code')}"})
+ if not issues:
+  if 'last_alert_hash' in state:
+   state.pop('last_alert_hash',None);_save_state(state)
+  return
+ alert_hash=hashlib.sha256(json.dumps(sorted((i['code'],i['key']) for i in issues)).encode()).hexdigest()[:16]
+ cooldown=float(conf.get('alert_cooldown_hours',24))*3600
+ if alert_hash==state.get('last_alert_hash') and (clock-float(state.get('last_alert_at') or 0))<cooldown:
+  report['alert']={'sent':False,'reason':'cooldown'};return
+ h_view=dict(h,ok=False,issues=issues)
+ text=health.format_text(h_view)
+ argv=[_expand(a) for a in cmd_cfg]
+ try:
+  r=subprocess.run(argv,input=text,text=True,capture_output=True,timeout=30,cwd=Path(__file__).resolve().parents[1])
+ except (OSError,subprocess.TimeoutExpired) as exc:
+  report['alert']={'sent':False,'detail':type(exc).__name__};return
+ if r.returncode==0:
+  state['last_alert_hash']=alert_hash;state['last_alert_at']=clock;_save_state(state)
+  report['alert']={'sent':True,'issues':len(issues)}
+ else:
+  tail=(r.stderr or r.stdout or '').strip().splitlines()[-1:]
+  report['alert']={'sent':False,'code':r.returncode,'detail':tail[0][:200] if tail else ''}
+
+
 def run(now=False):
  """One round. now=True ignores every command's minimum interval."""
  home=cfg().home;lock=home/'.ingest.lock'
@@ -157,6 +189,7 @@ def run(now=False):
     _save_state(state)
   else:
    report['pipeline']='skipped_unchanged'
+  _maybe_alert(report,state,clock,conf)
  finally:lock.rmdir()
  report['ok']=all(s['ok'] for s in report['steps'])
  report['needs_login']=[s['step'].split()[0] for s in report['steps'] if s.get('needs_login')]

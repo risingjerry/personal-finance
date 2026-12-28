@@ -7,6 +7,7 @@
   pfin sources                every source and dataset, its role, and why a dataset is left out
   pfin library               regenerate the browsable library/ (one jsonl per dataset)
   pfin invest                 investing book from exchange records
+  pfin health                 connector logins, ledger freshness, WeChat report gaps, storage bloat
   pfin sync                   one round of collect -> import -> resolve -> library; --install for the one scheduled job
   pfin connectors             every connector, the raw folders it fills, their schedule and login state
   pfin status [FOLDER]        a connector's login status (--online asks the platform once)
@@ -21,7 +22,9 @@ def _date(s):return dt.date.fromisoformat(s)
 
 def cmd_import(a):
  from .store import connect,ingest,summary
- db=connect();n=ingest(db);s=summary(db)
+ db=connect()
+ try:n=ingest(db);s=summary(db)
+ finally:db.close()
  print(json.dumps({'new_documents':n,'documents':s['documents'],'observations':s['observations']},ensure_ascii=False))
 
 
@@ -35,25 +38,35 @@ def cmd_resolve(a):
  from .resolve import load,resolve,write
  from .report import report
  db=connect(readonly=not a.write)
- obs,ledger_end,ledger_start=load(db,a.start,a.end);events,unmatched=resolve(obs,ledger_end,ledger_start);r=report(events,unmatched,obs)
- if a.write:
-  if a.start or a.end:sys.exit('--write stores the whole ontology: run it without --from/--to')
-  db.close();write(connect(),events)
+ try:
+  obs,ledger_end,ledger_start=load(db,a.start,a.end);events,unmatched=resolve(obs,ledger_end,ledger_start);r=report(events,unmatched,obs)
+  if a.write:
+   if a.start or a.end:sys.exit('--write stores the whole ontology: run it without --from/--to')
+   write(db,events)
+ finally:
+  db.close()
  name=f"events-{a.start or 'all'}_{a.end or 'all'}.json";out=cfg().home/'recon'/name;out.parent.mkdir(exist_ok=True,mode=0o700)
  out.write_text(json.dumps(r,ensure_ascii=False,indent=1));out.chmod(0o600)
  print(json.dumps({k:v for k,v in r.items() if k not in ('review','per_source')},ensure_ascii=False,indent=1));print(f'review: {out}')
 
 
 def cmd_coverage(a):
+ from . import sources as S
  from .store import connect
  from .resolve import prepare,coverage
  db=connect(readonly=True);seen=set();obs=[]
- for r in db.execute('SELECT source,dataset,record_key,payload FROM observations'):
-  if r['record_key'] in seen:continue
-  seen.add(r['record_key'])
-  try:o=prepare(r,json.loads(getattr(r,'payload',None) or r['payload']))
-  except (ValueError,TypeError,KeyError):continue
-  if o and o['at']:obs.append(o)
+ try:
+  for r in db.execute('SELECT source,dataset,record_key,payload FROM observations'):
+   if r['record_key'] in seen:continue
+   seen.add(r['record_key'])
+   src=S.get(r['source'])
+   spec=src.spec(r['dataset']) if src else None
+   if not spec or spec.skip or not src.normalize:continue
+   try:o=prepare(r,json.loads(getattr(r,'payload',None) or r['payload']))
+   except (ValueError,TypeError,KeyError):continue
+   if o and o['at']:obs.append(o)
+ finally:
+  db.close()
  by=collections.defaultdict(lambda:[None,None,0])
  for o in obs:
   k=(o['account'] or '-',o['role'],f"{o['source']}/{o['dataset']}",o['priority']);v=by[k]
@@ -77,6 +90,13 @@ def cmd_library(a):
 def cmd_invest(a):
  from .invest import summary
  print(json.dumps(summary(),ensure_ascii=False,indent=1))
+
+
+def cmd_health(a):
+ from . import health
+ r=health.assess()
+ print(json.dumps(r,ensure_ascii=False,indent=1) if a.json else health.format_text(r))
+ if not r['ok']:sys.exit(1)
 
 
 def cmd_sync(a):
@@ -129,6 +149,7 @@ def main(argv=None):
  p=argparse.ArgumentParser(prog='pfin',description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
  sub=p.add_subparsers(dest='cmd',required=True)
  for n in ('import','rebuild','coverage','sources','library','invest'):sub.add_parser(n)
+ h=sub.add_parser('health');h.add_argument('--json',action='store_true')
  y=sub.add_parser('sync');y.add_argument('--now',action='store_true',help='ignore every command\'s minimum interval');y.add_argument('--json',action='store_true')
  y.add_argument('--install',action='store_true');y.add_argument('--uninstall',action='store_true');y.add_argument('--interval',type=int,default=600);y.add_argument('--dry-run',action='store_true')
  sub.add_parser('connectors')

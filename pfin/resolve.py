@@ -8,7 +8,7 @@ Rounds: channel rows become events (joining the two legs of a move between own a
 funding rows attach to them or become events of their own; signals attach, or stand in for a ledger that has
 not been exported for that day yet; details attach (or, when paid with an unconnected credit line, become events).
 """
-import bisect,collections,datetime as dt,json,re
+import bisect,collections,datetime as dt,json,re,sqlite3
 from decimal import Decimal
 from .config import cfg
 from . import sources as S
@@ -38,7 +38,7 @@ def kind_of(o):  # tests only
  """Event kind from its anchor: purchase, refund, income, p2p, internal."""
  t=f"{o.get('kind_hint') or ''} {o.get('counterparty') or ''} {o.get('title') or ''} {o.get('status') or ''}"
  if o['sign']==0 or own_transfer(o) or re.search(r'充值到|转入零钱',t):return 'internal'
- if re.search(r'转账|红包|群收款|零花钱',t):return 'p2p'
+ if re.search(r'转账|红包|群收款|零花钱|\btransfer\b',t,re.I):return 'p2p'
  if o['sign']>0:return 'refund' if re.search(r'退款|退回',t) else 'income'
  return 'purchase'
 
@@ -82,7 +82,15 @@ def latest_rows(db):
  """One row per record: the copy from the most recently imported file, so a later snapshot's status
  (e.g. an order that went from unpaid to completed) replaces the earlier one."""
  rows={}
- for r in db.execute('SELECT source,dataset,record_key,payload FROM observations ORDER BY rowid'):
+ if isinstance(db,sqlite3.Connection):
+  cur=db.execute('''SELECT o.source,o.dataset,o.record_key,o.payload
+   FROM observations o
+   JOIN (SELECT record_key,MAX(rowid) AS rid FROM observations GROUP BY record_key) m
+     ON o.rowid=m.rid
+   ORDER BY o.rowid''')
+ else:
+  cur=db.execute('SELECT source,dataset,record_key,payload FROM observations ORDER BY rowid')
+ for r in cur:
   if type(r) is dict:  # test fixture: rows keyed by column name
    src,ds,rk,pl=r['source'],r['dataset'],r['record_key'],r['payload']
   else:
@@ -99,6 +107,9 @@ def load(db,start=None,end=None):
   k=r['record_key']
   if k in seen:continue
   seen.add(k)
+  src=S.get(r['source'])
+  spec=src.spec(r['dataset']) if src else None
+  if not spec or spec.skip or not src.normalize:continue
   try:o=prepare(r,json.loads(r.payload))
   except (ValueError,TypeError,KeyError):continue
   if o and o['at']:allobs.append(o)

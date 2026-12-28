@@ -45,7 +45,7 @@ LAYOUT=[
 def place(source,dataset):
  # Plugins may add their own rows: LIBRARY = [(source, dataset regex, path), ...]
  extra=[r for m in cfg().plugins for r in getattr(import_module(m),'LIBRARY',[])]
- for s,pat,path in LAYOUT+extra:
+ for s,pat,path in extra+LAYOUT:
   m=re.fullmatch(s,source)
   if m and re.fullmatch(pat,dataset):
    return path.format(dataset=re.sub(r'\s+','-',dataset.strip()),app=dataset.split('-')[0],**m.groupdict())
@@ -54,13 +54,16 @@ def place(source,dataset):
 def build(home=None):
  home=home or cfg().home
  db=sqlite3.connect(f"file:{home/'evidence.sqlite'}?mode=ro",uri=True)
- out=home/'library';tmp=home/'library.tmp'
- if tmp.exists():shutil.rmtree(tmp)
- groups=collections.defaultdict(dict)
- for source,dataset,rk,stamp,tz,doc,payload in db.execute('SELECT source,dataset,record_key,occurred_raw,timezone,doc,payload FROM observations ORDER BY rowid'):
-  # One record per identity; the first document that carried it is its provenance.
-  groups[(source,dataset)].setdefault(rk,(stamp,tz,doc,payload))
- docs={d:p for d,p in db.execute('SELECT hash,path FROM documents')}
+ try:
+  out=home/'library';tmp=home/'library.tmp'
+  if tmp.exists():shutil.rmtree(tmp)
+  groups=collections.defaultdict(dict)
+  for source,dataset,rk,stamp,tz,doc,payload in db.execute('SELECT source,dataset,record_key,occurred_raw,timezone,doc,payload FROM observations ORDER BY rowid'):
+   # One record per identity; the first document that carried it is its provenance.
+   groups[(source,dataset)].setdefault(rk,(stamp,tz,doc,payload))
+  docs={d:p for d,p in db.execute('SELECT hash,path FROM documents')}
+ finally:
+  db.close()
  catalog=[]
  for (source,dataset),recs in sorted(groups.items()):
   rel=place(source,dataset);f=tmp/(rel+'.jsonl');f.parent.mkdir(parents=True,exist_ok=True)

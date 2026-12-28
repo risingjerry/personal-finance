@@ -121,6 +121,37 @@ class ResolveTests(unittest.TestCase):
   o=norm(row('ctrip','ctrip-order','a',{'amount':'2000.00','direction':'out','merchant':'携程','title':'某酒店','status':'已完成','occurred':'2022-02-09 00:00:00','id':'ctrip:order:2'}),
    ali('alipay','b',{'trade_no':'t3','amount':'2000.00','direction':'out','counterparty':'携程旅行网','item':'某酒店','paid_at':'2022-02-13T12:00:00+08:00'}))
   ev,un=R.resolve(o);self.assertEqual(len(ev),1);self.assertEqual(ev[0]['anchor']['account'],'alipay')
+ def test_english_transfer_is_p2p_or_internal_for_owner_pattern(self):
+  _env.isolated(owner=['张三','**三(demo***@example.com)'],accounts={'alipay:work':{'book':'business'}},connectors={'alipay-merchant-work':{'account':'alipay:work'}})
+  ext=ali('alipay-merchant-work','a',{'occurred_at':'2022-12-01 10:00:00','income':'0.00','expense':'500.00','counterparty':'**四(other***@example.com)','business_id':'B1','type':'转账','raw':{'备注':'Transfer'}},merchant=True)
+  own=ali('alipay-merchant-work','b',{'occurred_at':'2022-12-04 17:02:03','income':'0.00','expense':'10000.00','counterparty':'**三(demo***@example.com)','business_id':'B2','type':'转账','raw':{'备注':'Transfer'}},merchant=True)
+  c2c=row('okx','okx-c2c-order','c',{'status':'completed','amount':'10000.00','direction':'out','merchant':'李四','title':'OKX C2C 买入','occurred':'2022-12-04 17:00:00','extra':{'payment_method':'支付宝'}})
+  ev,un=R.resolve(norm(ext,own,c2c))
+  by_key={e['anchor']['key']:e for e in ev}
+  self.assertEqual(by_key['a']['kind'],'p2p')
+  self.assertEqual(by_key['b']['kind'],'internal')
+  self.assertEqual(len(un['detail']),1)
+  self.assertEqual(len(by_key['b']['links']),1)
+ def test_load_skips_ignored_datasets_before_json_decode(self):
+  bad=({'source':'okx','dataset':'c2c','record_key':'skip1'},'{not valid json')
+  good=row('wechat','payments','ok1',{**WX,'交易单号':'ok1'})
+  class _RawDB:
+   def execute(self,_):return [dict(bad[0],payload=bad[1]),dict(good[0],payload=json.dumps(good[1]))]
+  got,*_=R.load(_RawDB())
+  self.assertEqual([o['key'] for o in got],['ok1'])
+ def test_latest_rows_uses_last_rowid_in_sqlite(self):
+  from pfin.store import connect
+  db=connect()
+  try:
+   db.execute("INSERT INTO documents VALUES ('d1','p1','wechat',1),('d2','p2','wechat',1)")
+   db.execute("INSERT INTO observations VALUES ('d1','r1','wechat','payments','rk1','stable_id','2022-01-01','UTC+8',?)",(json.dumps({'v':1}),))
+   db.execute("INSERT INTO observations VALUES ('d2','r1','wechat','payments','rk1','stable_id','2022-01-01','UTC+8',?)",(json.dumps({'v':2}),))
+   db.commit()
+   rows=list(R.latest_rows(db))
+   self.assertEqual(len(rows),1)
+   self.assertEqual(json.loads(rows[0].payload),{'v':2})
+  finally:
+   db.close()
 class _FakeDB:
  def __init__(self,rows):self.rows=[dict(r,payload=json.dumps(p)) for r,p in rows]
  def execute(self,_):return self.rows
