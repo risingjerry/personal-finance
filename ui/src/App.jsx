@@ -262,7 +262,7 @@ function MetricCard({ label, value, sub, help, delta = null, valueTone = "" }) {
   );
 }
 
-function PnlWaterfallStrip({ pnl, externalPnl = null, businessOnly = false }) {
+function PnlWaterfallStrip({ pnl, externalPnl = null, reconciliation = null, businessOnly = false }) {
   if (!pnl) return null;
   const sourcing = Number(pnl.sourcing_cost || 0);
   const ptIn = Number(pnl.pass_through_in || 0);
@@ -276,9 +276,10 @@ function PnlWaterfallStrip({ pnl, externalPnl = null, businessOnly = false }) {
   const reimb = Number(pnl.reimburse_pending || 0);
   const financed = Number(pnl.financed_purchase || 0);
   const hasExt = Boolean(!businessOnly && externalPnl && Number.isFinite(Number(externalPnl.net_profit)));
-  const extNet = hasExt ? Number(externalPnl.net_profit) : 0;
+  const extNet = hasExt ? Number(reconciliation?.blended_net_profit ?? externalPnl.net_profit) : 0;
+  const uncoveredRmb = hasExt ? Number(reconciliation?.uncovered_rmb_profit || 0) : 0;
   const extCashAfterDebt = hasExt
-    ? extNet + ptNet + persInc - Number(pnl.personal_net_spend || 0) - debtRepaid
+    ? Number(reconciliation?.true_cash_after_spend_and_debt ?? (extNet + ptNet + persInc - Number(pnl.personal_net_spend || 0) - debtRepaid))
     : 0;
   const diffRmbMinusExt = hasExt ? opProfit - extNet : 0;
 
@@ -300,7 +301,7 @@ function PnlWaterfallStrip({ pnl, externalPnl = null, businessOnly = false }) {
                 <>
                   <span className="pnl-op" aria-hidden="true">{ptNet >= 0 ? "+" : "−"}</span>
                   <div className="pnl-step">
-                    <span className="pnl-step__label">过手净差</span>
+                    <span className="pnl-step__label">过手净差（代办走账）</span>
                     <strong className="pnl-step__val">{money(Math.abs(ptNet))}</strong>
                   </div>
                 </>
@@ -360,7 +361,7 @@ function PnlWaterfallStrip({ pnl, externalPnl = null, businessOnly = false }) {
                 <>
                   <span className="pnl-op" aria-hidden="true">{ptNet >= 0 ? "+" : "−"}</span>
                   <div className="pnl-step">
-                    <span className="pnl-step__label">过手净差</span>
+                    <span className="pnl-step__label">过手净差（代办走账）</span>
                     <strong className="pnl-step__val">{money(Math.abs(ptNet))}</strong>
                   </div>
                 </>
@@ -418,7 +419,10 @@ function PnlWaterfallStrip({ pnl, externalPnl = null, businessOnly = false }) {
           <div className="pnl-note">
             {hasExt ? (
               <span>
-                口径对账：人民币账面净赚 {signedMoney(opProfit)}，业务后台含 USDT 真实利润 {signedMoney(extNet)}（差额 {signedMoney(diffRmbMinusExt)}，主要源于直收 USDT 付上游成本未走人民币账本）；客户未消费钱包余额 {money(externalPnl.customer_wallet_liability)}。
+                口径对账：人民币账面净赚 {signedMoney(opProfit)}，{Math.abs(uncoveredRmb) > 0.005
+                  ? `拼合主业净赚 ${signedMoney(extNet)}（后台 ${externalPnl.days_covered} 天 ${externalPnl.date_range || ""} ${signedMoney(externalPnl.net_profit)} + 上线前账面 ${signedMoney(uncoveredRmb)}）`
+                  : `业务后台含 USDT 真实利润 ${signedMoney(extNet)}（覆盖 ${externalPnl.days_covered} 天：${externalPnl.date_range || ""}）`}
+                （差额 {signedMoney(diffRmbMinusExt)}，主要源于直收 USDT 付上游成本未走人民币账本）；客户未消费钱包余额 {money(externalPnl.customer_wallet_liability)}。
               </span>
             ) : sourcing > 0.005 ? (
               <span>注：备货/买 U 按全额现金流出计入成本，交易所或上游账户里剩余未花完的余额属于额外库存资产。</span>
@@ -1777,9 +1781,11 @@ export function App() {
   const sourcingNum = Number(pnl.sourcing_cost || 0);
   const reimbNum = Number(pnl.reimburse_pending || 0);
   const extPnl = overview?.external_pnl || null;
-  const extNetNum = extPnl ? Number(extPnl.net_profit || 0) : 0;
+  const recon = overview?.reconciliation || null;
+  const extNetNum = extPnl ? Number(recon?.blended_net_profit ?? extPnl.net_profit ?? 0) : 0;
+  const uncoveredRmbNum = recon ? Number(recon.uncovered_rmb_profit || 0) : 0;
   const extCashAfterDebt = extPnl
-    ? extNetNum + Number(pnl.pass_through_net || 0) + Number(pnl.personal_income || 0) - Number(pnl.personal_net_spend || 0) - debtRepaidNum
+    ? Number(recon?.true_cash_after_spend_and_debt ?? (extNetNum + Number(pnl.pass_through_net || 0) + Number(pnl.personal_income || 0) - Number(pnl.personal_net_spend || 0) - debtRepaidNum))
     : Number(pnl.cash_after_debt ?? finalSavNum);
   const debtSummary = overview?.debt_summary || null;
 
@@ -1866,11 +1872,11 @@ export function App() {
                 <section className="metrics-grid">
                   {extPnl ? (
                     <MetricCard
-                      label="主业真实净赚（已打通后台）"
-                      value={signedMoney(extPnl.net_profit)}
+                      label={Math.abs(uncoveredRmbNum) > 0.005 ? "主业真实净赚（后台+早期账面）" : "主业真实净赚（已打通后台）"}
+                      value={signedMoney(extNetNum)}
                       valueTone={extNetNum > 0.005 ? "pos" : extNetNum < -0.005 ? "neg" : ""}
-                      sub={`营收 ${money(extPnl.revenue)} · 净利率 ${extPnl.margin_pct ?? "—"}%`}
-                      help={`已打通业务后台真实成本账（含 USDT 与代理站）；人民币账面净赚为 ${signedMoney(pnl.operating_profit)}`}
+                      sub={`后台 ${extPnl.days_covered} 天（${extPnl.date_range || (extPnl.covered_months || []).join(",")}）· 营收 ${money(extPnl.revenue)} · 净利率 ${extPnl.margin_pct ?? "—"}%`}
+                      help={`已打通业务后台真实成本账（含 USDT 与代理站，后台净赚 ${signedMoney(extPnl.net_profit)}${Math.abs(uncoveredRmbNum) > 0.005 ? ` + 后台上线前人民币账面 ${signedMoney(uncoveredRmbNum)}` : ""}）；纯人民币账面净赚为 ${signedMoney(pnl.operating_profit)}`}
                     />
                   ) : (
                     <MetricCard
@@ -1906,7 +1912,7 @@ export function App() {
                     help="主业净赚 + 过手净差 + 个人收入 − 日常消费 − 本期还债"
                   />
                 </section>
-                <PnlWaterfallStrip pnl={pnl} externalPnl={extPnl} />
+                <PnlWaterfallStrip pnl={pnl} externalPnl={extPnl} reconciliation={recon} />
                 <section className="insight-grid">
                   <TrendChart overview={overview} mode={trendMode} onModeChange={setTrendMode} />
                   <ActionPanel actions={overview.actions} onAction={(a) => setNav(a.tab || "invest")} />

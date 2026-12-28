@@ -357,6 +357,61 @@ class UITests(unittest.TestCase):
         self.assertEqual(evs['total'], 1)
         self.assertEqual(evs['items'][0]['counterparty'], '测试理发店')
 
+    def test_multi_period_external_pnl_blends_uncovered_months(self):
+        import tempfile
+        from pathlib import Path
+        from pfin.store import connect
+        with tempfile.TemporaryDirectory() as td:
+            ext_path = Path(td) / 'external-pnl.json'
+            ext_path.write_text(json.dumps({
+                'source_label': '后台真实成本',
+                'synced_at': '2026-12-28T16:00:00+08:00',
+                'customer_wallet_liability': '50.00',
+                'months': {
+                    '2026-12': {
+                        'days_covered': 2,
+                        'revenue': '1000.00', 'cost': '600.00', 'goods_cost': '500.00',
+                        'pay_fee': '50.00', 'referral': '0.00', 'fixed_cost': '50.00',
+                        'refund_loss': '0.00', 'net_profit': '400.00', 'missing_cost_rev': '0.00',
+                        'channels': [], 'consumer_split': [], 'top_products': [],
+                        'daily': [{'day': '12-01', 'revenue': '500.00'}, {'day': '12-02', 'revenue': '500.00'}],
+                    }
+                },
+            }), encoding='utf-8')
+            c = _env.isolated(sync={'connectors': {}}, external_pnl=str(ext_path))
+            db = connect(c.db)
+            try:
+                db.execute("INSERT INTO documents VALUES ('d1','x','alipay',1)")
+                rows = [
+                    ('u1', 'income', 'business', 'shop', 'r1', '2026-10-10T10:00:00+08:00', 1, '300.00', 1, 'alipay:work', 'C', 'order', 0, None, None),
+                    ('u2', 'purchase', 'business', 'shop', 'r1', '2026-10-11T10:00:00+08:00', 1, '120.00', -1, 'alipay:work', 'S', 'cost', 0, None, None),
+                    ('c1', 'income', 'business', 'shop', 'r1', '2026-12-01T10:00:00+08:00', 1, '900.00', 1, 'alipay:work', 'C', 'order', 0, None, None),
+                    ('p1', 'purchase', 'personal', None, 'r2', '2026-12-02T10:00:00+08:00', 1, '80.00', -1, 'wechat', '咖啡', '杯', 0, None, None),
+                ]
+                db.executemany('INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', rows)
+                db.commit()
+            finally:
+                db.close()
+
+            srv = create_server(port=0)
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                base = f'http://127.0.0.1:{srv.server_address[1]}'
+                with urllib.request.urlopen(base + '/api/overview?period=6m', timeout=5) as resp:
+                    ov = json.loads(resp.read().decode('utf-8'))
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+            self.assertEqual(ov['external_pnl']['date_range'], '2026-12-01 ~ 2026-12-02')
+            self.assertEqual(ov['external_pnl']['period_months_count'], 2)
+            self.assertEqual(ov['reconciliation']['external_net_profit'], '400.00')
+            self.assertEqual(ov['reconciliation']['uncovered_rmb_profit'], '180.00')
+            self.assertEqual(ov['reconciliation']['blended_net_profit'], '580.00')
+            self.assertEqual(ov['reconciliation']['true_cash_after_spend_and_debt'], '500.00')
+            self.assertEqual(ov['reconciliation']['delta_rmb_minus_external'], '500.00')
+
 
 if __name__ == '__main__':
     unittest.main()

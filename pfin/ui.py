@@ -296,18 +296,24 @@ def _load_external_pnl(period: str, months: list[str]) -> dict | None:
         return None
     p = (period or '6m').strip()
     if re.fullmatch(r'\d{4}-\d{2}', p):
+        period_months = [p]
         keys = [p] if p in m_map else []
     elif p == '6m' and months:
-        keys = [m for m in months[:6] if m in m_map]
+        period_months = list(months[:6])
+        keys = [m for m in period_months if m in m_map]
     elif p == '12m' and months:
-        keys = [m for m in months[:12] if m in m_map]
+        period_months = list(months[:12])
+        keys = [m for m in period_months if m in m_map]
     else:
+        period_months = list(months) if months else sorted(m_map.keys())
         keys = sorted(m_map.keys())
     if not keys:
         return None
 
     rev = cost = goods = fee = ref = fixed = loss = net = missing = Decimal(0)
     days_cov = 0
+    first_day = ''
+    last_day = ''
     ch_acc: dict[str, dict] = {}
     sp_acc: dict[str, dict] = {}
     prod_acc: dict[str, dict] = {}
@@ -315,6 +321,14 @@ def _load_external_pnl(period: str, months: list[str]) -> dict | None:
     for k in sorted(keys):
         md = m_map[k]
         days_cov += int(md.get('days_covered') or 0)
+        for drow in (md.get('daily') or []):
+            ds = str(drow.get('day') or '')
+            full_d = f'{k}-{ds[3:]}' if len(ds) == 5 and ds[2] == '-' else (f'{k}-{ds}' if len(ds) == 2 else ds)
+            if len(full_d) == 10:
+                if not first_day or full_d < first_day:
+                    first_day = full_d
+                if not last_day or full_d > last_day:
+                    last_day = full_d
         rev += _dec(md.get('revenue'))
         cost += _dec(md.get('cost'))
         goods += _dec(md.get('goods_cost'))
@@ -371,11 +385,16 @@ def _load_external_pnl(period: str, months: list[str]) -> dict | None:
         }
         for cur in sorted(prod_acc.values(), key=lambda x: -x['gross_profit'])[:12]
     ]
+    covered_sorted = sorted(keys)
     return {
         'source_label': doc.get('source_label') or '业务后台真实成本账',
         'synced_at': doc.get('synced_at') or '',
         'customer_wallet_liability': _fmt(_dec(doc.get('customer_wallet_liability'))),
-        'covered_months': sorted(keys),
+        'covered_months': covered_sorted,
+        'period_months_count': len(period_months),
+        'date_range': f'{first_day} ~ {last_day}' if (first_day and last_day) else (
+            covered_sorted[0] if len(covered_sorted) == 1 else f'{covered_sorted[0]} ~ {covered_sorted[-1]}'
+        ),
         'days_covered': days_cov,
         'revenue': _fmt(rev),
         'cost': _fmt(cost),
@@ -764,11 +783,21 @@ def overview_data(period: str = '6m') -> dict:
     external_pnl = _load_external_pnl(period, months)
     reconciliation = None
     if external_pnl is not None:
+        covered_set = set(external_pnl.get('covered_months') or [])
+        uncovered_rows = [
+            r for r in period_rows
+            if str(r['occurred'] or '')[:7] not in covered_set
+        ]
+        uncovered_rmb_profit = (
+            _dec(_compute_pnl(uncovered_rows, project_roles, debt_plans, debt_channels)['operating_profit'])
+            if uncovered_rows else Decimal(0)
+        )
         ext_net = _dec(external_pnl['net_profit'])
+        blended_net = ext_net + uncovered_rmb_profit
         rmb_net = _dec(pnl['operating_profit'])
-        diff = rmb_net - ext_net
+        diff = rmb_net - blended_net
         true_net_after_all = (
-            ext_net
+            blended_net
             + _dec(pnl['pass_through_net'])
             + _dec(pnl['personal_income'])
             - _dec(pnl['personal_net_spend'])
@@ -776,6 +805,8 @@ def overview_data(period: str = '6m') -> dict:
         )
         reconciliation = {
             'external_net_profit': _fmt(ext_net),
+            'uncovered_rmb_profit': _fmt(uncovered_rmb_profit),
+            'blended_net_profit': _fmt(blended_net),
             'rmb_operating_profit': _fmt(rmb_net),
             'delta_rmb_minus_external': _fmt(diff),
             'customer_wallet_liability': external_pnl['customer_wallet_liability'],
