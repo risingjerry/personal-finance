@@ -3,6 +3,8 @@ import argparse,collections,datetime,json,sqlite3
 from decimal import Decimal as D
 from .config import cfg
 
+ALLOWANCE_TOPUP_TITLES={'零花钱充值通知','零花钱自动充值通知'}
+
 def check(db):
  rows={}
  for (key,payload) in db.execute("SELECT record_key,payload FROM observations WHERE source='wechat_notices'"):rows[key]=json.loads(payload)
@@ -11,6 +13,7 @@ def check(db):
   day=r['occurred'][:10]
   if r['kind']=='payment' and r.get('amount'):spent[day]['amount']+=D(r['amount']);spent[day]['count']+=1
   elif r['kind']=='transfer' and r.get('flow')=='out' and r.get('amount'):spent[day]['amount']+=D(r['amount']);spent[day]['count']+=1
+  elif r['kind']=='allowance_other' and r.get('title') in ALLOWANCE_TOPUP_TITLES and r.get('amount'):spent[day]['amount']+=D(r['amount']);spent[day]['count']+=1
   elif r['kind']=='red_packet' and r.get('flow')=='out':spent[day]['red_packets']+=1
   elif r['kind']=='daily_report' and r.get('spent') is not None:reports.append(r)
  out=[]

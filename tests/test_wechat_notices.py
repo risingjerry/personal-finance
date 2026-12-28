@@ -45,6 +45,20 @@ class NoticeTests(unittest.TestCase):
    days={d['day']:d for d in check(db)};db.close()
    self.assertEqual((days['2022-10-01']['status'],days['2022-10-01']['gap_amount']),('gap_is_red_packets','30.00'))
    self.assertEqual(days['2022-10-02']['status'],'unexplained')
+ def test_daily_check_counts_allowance_topups_but_not_forecasts(self):
+  with tempfile.TemporaryDirectory() as t:
+   root=Path(t)/'raw';(root/'wechat_notices').mkdir(parents=True);db=connect(Path(t)/'i.db')
+   base={'chat':'gh_demo_0001','channel':'wechat_pay','create_time':1}
+   cards=[
+    {**base,'server_id':'1','occurred':'2022-10-01T09:00:00+08:00','title':'零花钱自动充值通知','description':'充值金额¥20.00 支付方式零钱'},
+    {**base,'server_id':'2','occurred':'2022-10-01T10:00:00+08:00','title':'零花钱充值通知','description':'充值金额¥50.00 支付方式零钱'},
+    {**base,'server_id':'3','occurred':'2022-10-01T11:00:00+08:00','title':'零花钱自动充值预告','description':'充值金额¥20.00 预计充值时间2022年10月08日'},
+    {**base,'server_id':'4','occurred':'2022-10-01T12:00:00+08:00','title':'零花钱自动充值修改提醒','description':'充值金额¥30.00 下次扣款日期2022-10-08'},
+    {**base,'server_id':'5','occurred':'2022-10-02T12:00:00+08:00','title':'昨日记账日报','description':'昨日支出¥70.00，共2笔'},
+   ]
+   (root/'wechat_notices'/'notices-a.json').write_text(json.dumps({'count':len(cards),'cards':cards}));ingest(db,root)
+   days={d['day']:d for d in check(db)};db.close()
+   self.assertEqual((days['2022-10-01']['status'],days['2022-10-01']['gap_amount'],days['2022-10-01']['gap_count']),('matched','0.00',0))
 if __name__=='__main__':unittest.main()
 
 
