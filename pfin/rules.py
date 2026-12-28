@@ -115,6 +115,8 @@ def book_of(ev):
   if i in c.overrides:
    x=c.overrides[i]
    if x.get('kind'):ev['kind']=x['kind']
+   if x.get('counterparty'):ev['counterparty']=x['counterparty']
+   if x.get('title'):ev['title']=x['title']
    return x.get('book','personal'),x.get('project'),'override: '+x.get('evidence','owner')
  anchor=ev['anchor']
  for fn,(acc,sgn,per_leg),r,why in _compiled(c):

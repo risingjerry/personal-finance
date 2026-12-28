@@ -35,19 +35,57 @@ MIME_TYPES = {
 
 CATEGORIES = [
     ('医疗健康', re.compile(r'医院|附一院|附二院|院区|门诊|药房|诊所|口腔|体检|医保|就医|诊费|挂号|医疗')),
-    ('餐饮美食', re.compile(r'美团|饿了么|瑞幸|luckin|starbucks|coffee|星巴克|肯德基|kfc|麦当劳|mcdonald|必胜客|餐饮|餐厅|火锅|烧烤|串串|奶茶|咖啡|蛋糕|烘焙|盒马|山姆|超市|便利店|菜|美食|面馆|饭|茶', re.I)),
+    ('餐饮美食', re.compile(r'美团|饿了么|瑞幸|luckin|starbucks|coffee|星巴克|肯德基|kfc|麦当劳|mcdonald|汉堡王|必胜客|subway|餐饮|餐厅|火锅|烧烤|烤肉|串串|奶茶|咖啡|蛋糕|烘焙|盒马|山姆|超市|便利店|gs25|7-eleven|罗森|可购|菜|美食|面馆|饭|茶|零食|外卖', re.I)),
     ('出行交通', re.compile(r'滴滴|高德|携程|12306|铁路|航空|机票|酒店|宾馆|民宿|旅行社|旅游|地铁|公交|停车|加油|充电|高速|打车|出行')),
-    ('数码与AI', re.compile(r'apple|苹果|腾讯云|阿里云|火山引擎|深度求索|deepseek|openai|claude|cursor|github|cloudflare|域名|服务器|vpn|wps|会员|软件|vip|\bai\b', re.I)),
-    ('网购日用', re.compile(r'淘宝|天猫|京东|拼多多|闲鱼|得物|唯品会|迪卡侬|泡泡玛特|快递|顺丰|邮政|百货|商城')),
+    ('旅行度假', re.compile(r'景区|门票|免税店|duty free|机场|换汇|韩元', re.I)),
+    ('形象理容', re.compile(r'理发|美发|造型|美容|医美|护肤|皮肤科|药妆|个护')),
+    ('服饰购物', re.compile(r'uniqlo|优衣库|服装|服饰|百货|商城', re.I)),
+    ('数码与AI', re.compile(r'apple|苹果|icloud|腾讯云|阿里云|火山引擎|深度求索|deepseek|openai|claude|cursor|github|cloudflare|域名|服务器|vpn|wps|会员|软件|vip|\bai\b', re.I)),
+    ('娱乐学习', re.compile(r'steam|电影|演出|ktv|游戏|电竞|健身|课程|书店|知识服务|视频', re.I)),
+    ('网购日用', re.compile(r'淘宝|天猫|京东|拼多多|闲鱼|得物|唯品会|迪卡侬|泡泡玛特|快递|顺丰|邮政|微信小店')),
     ('居住与账单', re.compile(r'电费|水费|燃气|物业|房租|话费|宽带|联通|移动|电信|按揭|贷款|还款|保险')),
 ]
 
 
-def category_of(counterparty: str | None, title: str | None, kind: str | None, book: str | None) -> str:
+def _compiled_categories(custom_categories: list | None = None) -> list[tuple[str, re.Pattern]]:
+    if custom_categories is None:
+        try:
+            custom_categories = getattr(cfg(), 'personal_categories', None) or []
+        except Exception:
+            custom_categories = []
+    out: list[tuple[str, re.Pattern]] = []
+    for entry in custom_categories:
+        if not isinstance(entry, dict):
+            continue
+        label = str(entry.get('label') or '').strip()
+        pattern = str(entry.get('pattern') or '').strip()
+        if not label or not pattern:
+            continue
+        try:
+            out.append((label, re.compile(pattern, re.I)))
+        except re.error:
+            continue
+    out.extend(CATEGORIES)
+    return out
+
+
+def _available_categories(custom_categories: list | None = None) -> list[str]:
+    seen: list[str] = []
+    for label, _ in _compiled_categories(custom_categories):
+        if label not in seen:
+            seen.append(label)
+    for extra in ('人情与转账', '生意往来', '其他'):
+        if extra not in seen:
+            seen.append(extra)
+    return seen
+
+
+def category_of(counterparty: str | None, title: str | None, kind: str | None, book: str | None,
+                custom_categories: list | None = None) -> str:
     if book and book.startswith('business'):
         return '生意往来'
     text = f"{counterparty or ''} {title or ''}"
-    for label, rx in CATEGORIES:
+    for label, rx in _compiled_categories(custom_categories):
         if rx.search(text):
             return label
     if kind == 'p2p':
@@ -467,11 +505,14 @@ def overview_data(period: str = '6m') -> dict:
     project_labels = getattr(c, 'project_labels', {}) or {}
     debt_plans = getattr(c, 'debt_plans', []) or []
     debt_channels = getattr(c, 'debt_channels', []) or []
+    personal_categories = getattr(c, 'personal_categories', []) or []
+    available_categories = _available_categories(personal_categories)
     if not c.db.is_file():
         return {
             'selected': period, 'months': [], 'kpis': {}, 'prev_kpis': None, 'pnl': {}, 'prev_pnl': None,
             'external_pnl': None, 'reconciliation': None, 'debt_summary': None,
-            'project_labels': project_labels, 'monthly': [], 'daily': [],
+            'project_labels': project_labels, 'available_categories': available_categories,
+            'monthly': [], 'daily': [],
             'actions': [], 'personal_categories': [], 'business_projects': [],
             'top_merchants': [], 'confirm_book_for': [], 'health_summary': {'ok': False, 'issues': 0, 'stale_ledgers': []},
         }
@@ -560,7 +601,7 @@ def overview_data(period: str = '6m') -> dict:
                 elif kind == 'purchase' and sign < 0:
                     if project_roles.get(bk) != 'financed_purchase':
                         kpi['personal_expense'] += net_amt
-                        cat = category_of(r['counterparty'], r['title'], kind, book)
+                        cat = category_of(r['counterparty'], r['title'], kind, book, personal_categories)
                         cat_totals[cat][0] += net_amt
                         cat_totals[cat][1] += 1
                         merchants[cp][0] += net_amt
@@ -755,6 +796,7 @@ def overview_data(period: str = '6m') -> dict:
         'reconciliation': reconciliation,
         'debt_summary': debt_summary,
         'project_labels': project_labels,
+        'available_categories': available_categories,
         'monthly': monthly_out,
         'daily': [
             {'day': dk, **{k: _fmt(v) for k, v in daily_map[dk].items()}}
@@ -1085,9 +1127,10 @@ def events_data(period: str = 'all', book: str = '', kind: str = '', category: s
                   WHERE {' AND '.join(where_parts)}
                   ORDER BY e.occurred DESC, e.id"""
         all_rows = db.execute(sql, qparams).fetchall()
+        personal_categories = getattr(c, 'personal_categories', []) or []
         filtered = []
         for r in all_rows:
-            cat = category_of(r['counterparty'], r['title'], r['kind'], r['book'])
+            cat = category_of(r['counterparty'], r['title'], r['kind'], r['book'], personal_categories)
             if category and cat != category:
                 continue
             filtered.append((r, cat))

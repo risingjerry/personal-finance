@@ -313,6 +313,50 @@ class UITests(unittest.TestCase):
             self.assertEqual(deb['plans'][0]['remaining_amount'], '1500.00')
             self.assertNotIn('放款', json.dumps(deb['history'], ensure_ascii=False))
 
+    def test_custom_personal_categories_in_overview_and_events(self):
+        from pfin.store import connect
+        c = _env.isolated(
+            sync={'connectors': {}},
+            personal_categories=[
+                {'label': '形象理容', 'pattern': r'测试理发|皮肤科'},
+                {'label': '旅行度假', 'pattern': r'免税店|测试机场'},
+            ],
+        )
+        db = connect(c.db)
+        try:
+            db.execute("INSERT INTO documents VALUES ('d1','x','alipay',1)")
+            rows = [
+                ('c1', 'purchase', 'personal', None, 'r1', '2026-12-05T10:00:00+08:00', 1, '300.00', -1, 'wechat', '测试理发店', '充值', 0, None, None),
+                ('c2', 'purchase', 'personal', None, 'r1', '2026-12-06T10:00:00+08:00', 1, '500.00', -1, 'alipay', 'XX免税店', '购物', 0, None, None),
+                ('c3', 'purchase', 'personal', None, 'r1', '2026-12-07T10:00:00+08:00', 1, '20.00', -1, 'alipay', '未知小店', '其他', 0, None, None),
+            ]
+            db.executemany('INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', rows)
+            db.commit()
+        finally:
+            db.close()
+
+        srv = create_server(port=0)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            base = f'http://127.0.0.1:{srv.server_address[1]}'
+            with urllib.request.urlopen(base + '/api/overview?period=2026-12', timeout=5) as resp:
+                ov = json.loads(resp.read().decode('utf-8'))
+            q_cat = urllib.parse.quote('形象理容')
+            with urllib.request.urlopen(base + f'/api/events?period=2026-12&book=personal&category={q_cat}', timeout=5) as resp:
+                evs = json.loads(resp.read().decode('utf-8'))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        cats = {x['category']: x['amount'] for x in ov['personal_categories']}
+        self.assertEqual(cats['形象理容'], '300.00')
+        self.assertEqual(cats['旅行度假'], '500.00')
+        self.assertEqual(cats['其他'], '20.00')
+        self.assertEqual(ov['available_categories'][:2], ['形象理容', '旅行度假'])
+        self.assertEqual(evs['total'], 1)
+        self.assertEqual(evs['items'][0]['counterparty'], '测试理发店')
+
 
 if __name__ == '__main__':
     unittest.main()

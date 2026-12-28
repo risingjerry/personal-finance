@@ -35,6 +35,7 @@ class Config:
   self.external_pnl=c.get('external_pnl')
   self.debt_plans=c.get('debt_plans',[])
   self.debt_channels=c.get('debt_channels',[])
+  self.personal_categories=c.get('personal_categories',[])
   # Screen-read app lists that do not print the card number: dataset -> last four digits.
   self.cards=c.get('cards',{})
   # Collectors: which WeChat client to read, where phone screen reads land, a Python with openpyxl for .xlsx.

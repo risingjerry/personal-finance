@@ -938,7 +938,7 @@ function BusinessProjectsTable({ projects, selectedProject, onSelectProject, pro
   );
 }
 
-function EventsTableCard({ period, initialFilters, lockedBook = "", title = "流水明细", desc = "点击任意行在右侧展开多源证据链", onOpenEvent }) {
+function EventsTableCard({ period, initialFilters, lockedBook = "", categories, title = "流水明细", desc = "点击任意行在右侧展开多源证据链", onOpenEvent }) {
   const [book, setBook] = useState(lockedBook || initialFilters?.book || "");
   const [kind, setKind] = useState(initialFilters?.kind || "");
   const [category, setCategory] = useState(initialFilters?.category || "");
@@ -948,6 +948,10 @@ function EventsTableCard({ period, initialFilters, lockedBook = "", title = "流
   const [offset, setOffset] = useState(0);
   const [data, setData] = useState({ total: 0, limit: 50, offset: 0, items: [] });
   const [loading, setLoading] = useState(false);
+  const catOptions = useMemo(() => {
+    const base = Array.isArray(categories) && categories.length > 0 ? categories : CATEGORIES;
+    return category && !base.includes(category) ? [category, ...base] : base;
+  }, [categories, category]);
 
   const filterKey = JSON.stringify(initialFilters || {});
   useEffect(() => {
@@ -1017,7 +1021,7 @@ function EventsTableCard({ period, initialFilters, lockedBook = "", title = "流
         </select>
         <select className="filter-select" aria-label="筛选类目" value={category} onChange={(e) => { setCategory(e.target.value); setOffset(0); }}>
           <option value="">全部类目</option>
-          {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          {catOptions.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
         <Button
           variant="ghost"
@@ -1980,6 +1984,7 @@ export function App() {
                 <EventsTableCard
                   period={effectivePeriod}
                   lockedBook="personal"
+                  categories={overview?.available_categories}
                   title="个人流水明细"
                   desc="仅展示个人账本记录，点击展开多源证据"
                   onOpenEvent={setSelectedEvent}
@@ -2046,6 +2051,7 @@ export function App() {
                 <EventsTableCard
                   period={effectivePeriod}
                   initialFilters={ledgerFilters}
+                  categories={overview?.available_categories}
                   title="多源统一流水明细"
                   desc="支持按账本、类型、类目、隐藏手续费与关键词检索；点击任意行在右侧展开证据链"
                   onOpenEvent={setSelectedEvent}

@@ -165,6 +165,33 @@ class ResolveTests(unittest.TestCase):
    self.assertEqual(json.loads(rows[0].payload),{'v':2})
   finally:
    db.close()
+ def test_recovers_garbled_text_and_respects_display_override(self):
+  from pfin.store import connect
+  _env.isolated(overrides={'t_over':{'book':'personal','counterparty':'韩文原名 · 中文标注','title':'自定义标题','evidence':'owner'}})
+  a1=ali('alipay','k1',{'trade_no':'t_auto','amount':'5.04','direction':'out','counterparty':'?? ????????','item':'ALIPAY','paid_at':'2026-12-26T11:36:15+08:00'})
+  h1=row('phone','huabei-bill','k2',{'amount':'5.04','occurred':'2026-12-26','title':'가나다 테스트점','raw':'12月26日，가나다 테스트점，其他，5.04'})
+  a2=ali('alipay','k3',{'trade_no':'t_emoji','amount':'120.00','direction':'out','counterparty':'shop1','item':'门票??预约','paid_at':'2026-10-03T12:11:10+08:00'})
+  g2=row('goofish','goofish-order','k4',{'amount':'120.00','direction':'out','status':'已完成','title':'门票✅️预约','occurred':'2026-10-03 12:11:06','id':'goofish:order:1'})
+  a3=ali('alipay','k5',{'trade_no':'t_over','amount':'100.00','direction':'out','counterparty':'?? ???','item':'ALP_MERCHANT_GOODS','paid_at':'2026-12-23T21:21:44+08:00'})
+  obs=norm(a1,h1,a2,g2,a3)
+  ev,_=R.resolve(obs)
+  by_key={e['anchor']['key']:e for e in ev}
+  self.assertEqual(by_key['k1']['counterparty'],'가나다 테스트점')
+  self.assertEqual(by_key['k3']['title'],'门票✅️预约')
+  self.assertEqual(by_key['k5']['counterparty'],'韩文原名 · 中文标注')
+  self.assertEqual(by_key['k5']['title'],'自定义标题')
+  db=connect()
+  try:
+   db.execute("INSERT INTO documents VALUES ('d1','p1','alipay',1)")
+   for o in obs:
+    db.execute("INSERT INTO observations VALUES ('d1',?,?,?,?,?,?,?,?)",(o['key'],o['source'],o['dataset'],o['key'],'stable_id','2026-12-26','UTC+8','{}'))
+   R.write(db,ev)
+   stored={r[0]:(r[1],r[2]) for r in db.execute("SELECT id,counterparty,title FROM events").fetchall()}
+   self.assertEqual(stored[by_key['k1']['id']],('가나다 테스트점','ALIPAY'))
+   self.assertEqual(stored[by_key['k3']['id']],('shop1','门票✅️预约'))
+   self.assertEqual(stored[by_key['k5']['id']],('韩文原名 · 中文标注','自定义标题'))
+  finally:
+   db.close()
 class _FakeDB:
  def __init__(self,rows):self.rows=[dict(r,payload=json.dumps(p)) for r,p in rows]
  def execute(self,_):return self.rows

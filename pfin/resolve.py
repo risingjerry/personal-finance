@@ -160,6 +160,30 @@ def payee_ok(o,text):
  return bool(like and re.search(like,str(o.get('title') or '')) and re.search(like,text))
 
 
+_GENERIC_CP={'','其他','ALIPAY','Transfer','转账','收钱码收款'}
+_GENERIC_TITLE={'','/','ALIPAY','ALP_MERCHANT_GOODS'}
+
+
+def _is_garbled(s):
+ return bool(s and '??' in str(s))
+
+
+def _recover_text(ev):
+ """Replace GBK-corrupted '??' counterparty/title from clean linked UTF-8 observations."""
+ a=ev['anchor']
+ if _is_garbled(a.get('counterparty')):
+  for o,_,_ in ev['links'][1:]:
+   v=(o.get('counterparty') or '').strip()
+   if v and not _is_garbled(v) and v not in _GENERIC_CP:
+    ev['counterparty']=v;break
+ if _is_garbled(a.get('title')):
+  ordered=sorted(ev['links'][1:],key=lambda x:0 if x[1]=='detail' else 1)
+  for o,_,_ in ordered:
+   v=(o.get('title') or '').strip()
+   if v and not _is_garbled(v) and v not in _GENERIC_TITLE:
+    ev['title']=v;break
+
+
 def resolve(observations,ledger_end=None,ledger_start=None):
  """(events, unmatched observations by role)."""
  events=[];by_id={};by_amount=collections.defaultdict(list);amounts=[]
@@ -250,6 +274,7 @@ def resolve(observations,ledger_end=None,ledger_start=None):
  for ev in events:
   money_signs={l[0]['sign'] for l in ev['links'] if l[0]['layer']=='money' and l[0]['sign']}
   if money_signs=={1,-1}:ev['kind']='internal'  # money left one own account and arrived in another
+  _recover_text(ev)
   ev['book'],ev['project'],ev['book_by']=book_of(ev)
  ids={ev['id']:ev for ev in events}
  for ev in events:
@@ -267,7 +292,9 @@ def write(db,events):
   a=ev['anchor']
   rows.append((ev['id'],ev['kind'],ev['book'],ev.get('project'),ev.get('book_by'),
    a['at'].isoformat() if a['at'] else None,int(a['has_time']),str(a['amount']) if a['amount'] is not None else None,a['sign'],a['account'],
-   a.get('counterparty'),(a.get('title') or '')[:200],int(bool(ev.get('refunded'))),ev.get('fee_of'),str(ev['interest']) if ev.get('interest') else None))
+   ev['counterparty'] if ev.get('counterparty') is not None else a.get('counterparty'),
+   (ev['title'] if ev.get('title') is not None else (a.get('title') or ''))[:200],
+   int(bool(ev.get('refunded'))),ev.get('fee_of'),str(ev['interest']) if ev.get('interest') else None))
   for o,role,how in ev['links']:
    links.append((ev['id'],o['key'],o['source'],o['dataset'],role,how))
  # Both tables are rewritten in full, so no parent row can go missing underneath a surviving child and the
