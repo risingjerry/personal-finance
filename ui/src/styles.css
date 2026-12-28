@@ -849,11 +849,45 @@ button { -webkit-tap-highlight-color: transparent; }
   color: var(--muted-foreground);
 }
 .book-badge--biz { color: var(--foreground); background: var(--surface-subtle); border-color: var(--hairline); }
+.book-badge--brand { color: var(--brand); background: var(--brand-soft); border-color: transparent; }
 .book-badge--warn { color: var(--warning); background: var(--warning-bg); border-color: transparent; }
 .book-badge--pos { color: var(--positive); background: var(--positive-bg); border-color: transparent; }
 .book-badge--danger { color: var(--danger); background: var(--danger-bg); border-color: transparent; }
 
 .empty-state { padding: 32px 16px; text-align: center; color: var(--muted-foreground); font-size: 12.5px; }
+
+/* ---------- Balance Sheet & Summary Strip ---------- */
+.balance-summary-card { cursor: pointer; transition: border-color 140ms ease, transform 140ms ease; }
+.balance-summary-card:hover { border-color: rgba(91, 91, 214, 0.28); transform: translateY(-1px); }
+.balance-summary-card:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.balance-summary { padding-block: 12px 13px !important; display: flex; flex-direction: column; gap: 8px; }
+.balance-summary__top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.balance-summary__flow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.balance-summary__cta { display: inline-flex; align-items: center; gap: 8px; }
+.balance-summary__link { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; font-weight: 550; color: var(--brand); white-space: nowrap; }
+.balance-summary__link svg { width: 12px; height: 12px; }
+.balance-summary__meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px;
+  padding-top: 7px; border-top: 1px dashed var(--hairline-soft);
+  font-size: 11px; color: var(--muted-foreground); font-variant-numeric: tabular-nums;
+}
+.balance-summary__hint { margin-left: auto; color: var(--muted-foreground); opacity: 0.9; }
+.pending-bal-banner { border-color: rgba(217, 119, 6, 0.28); background: var(--warning-bg); }
+.pending-bal-banner__body { padding-block: 12px !important; display: flex; align-items: flex-start; gap: 10px; }
+.pending-bal-icon { color: var(--warning); display: grid; place-items: center; margin-top: 2px; }
+.pending-bal-icon svg { width: 16px; height: 16px; }
+.pending-bal-copy strong { display: block; font-size: 13px; color: var(--foreground); }
+.pending-bal-copy p { margin: 3px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted-foreground); }
+.pending-bal-copy code { padding: 1px 4px; border-radius: 4px; background: var(--card); border: 1px solid var(--hairline); font-size: 11px; color: var(--foreground); }
+.bal-card-title { display: inline-flex; align-items: center; gap: 7px; }
+.bal-card-icon { width: 15px; height: 15px; color: var(--muted-foreground); }
+.bal-group-total { font-size: 15px; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.bal-row-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.bal-row-name { font-weight: 550; color: var(--foreground); }
+.bal-row-note { margin-top: 2px; font-size: 11px; color: var(--muted-foreground); max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bal-amt-stack { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; }
+.bal-amt-sub { font-size: 10.5px; color: var(--muted-foreground); font-weight: 400; }
+.bal-pending-val { font-size: 12px; color: var(--warning); font-style: italic; }
 
 /* ---------- External P&L Bridge & Debts ---------- */
 .metric-click-wrap { cursor: pointer; display: block; border-radius: var(--radius); transition: transform 140ms ease; }

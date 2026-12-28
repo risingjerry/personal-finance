@@ -3,6 +3,7 @@ import {
   ArrowCounterClockwiseIcon,
   ArrowDownRightIcon,
   ArrowUpRightIcon,
+  BankIcon,
   BriefcaseIcon,
   CaretDownIcon,
   CaretLeftIcon,
@@ -11,7 +12,9 @@ import {
   ChartBarIcon,
   CheckCircleIcon,
   CheckIcon,
+  CoinsIcon,
   CopyIcon,
+  CreditCardIcon,
   FunnelSimpleIcon,
   HeartbeatIcon,
   HouseIcon,
@@ -20,6 +23,8 @@ import {
   MagnifyingGlassIcon,
   MoonIcon,
   ReceiptIcon,
+  ScalesIcon,
+  StorefrontIcon,
   SunIcon,
   UserIcon,
   WalletIcon,
@@ -76,6 +81,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 
 const NAV_ITEMS = [
   { key: "overview", label: "财务总览", icon: HouseIcon },
+  { key: "balances", label: "资产余额", icon: ScalesIcon },
   { key: "personal", label: "个人消费", icon: UserIcon },
   { key: "business", label: "商业账本", icon: BriefcaseIcon },
   { key: "debts", label: "还债账本", icon: WalletIcon },
@@ -1440,6 +1446,246 @@ function ExternalPnlCard({ externalPnl, rmbOperatingProfit = null }) {
   );
 }
 
+function BalanceSummaryStrip({ summary, onOpenBalances }) {
+  if (!summary) return null;
+  const nw = Number(summary.net_worth || 0);
+  const pending = Number(summary.pending_count || 0);
+  return (
+    <Card
+      className="surface-card balance-summary-card"
+      role="button"
+      tabIndex={0}
+      onClick={onOpenBalances}
+      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpenBalances(); } }}
+    >
+      <CardContent className="balance-summary">
+        <div className="balance-summary__top">
+          <div className="balance-summary__flow">
+            <div className="pnl-step">
+              <span className="pnl-step__label">当前已知总资产</span>
+              <strong className="pnl-step__val">{money(summary.total_assets)}</strong>
+            </div>
+            <span className="pnl-op" aria-hidden="true">−</span>
+            <div className="pnl-step">
+              <span className="pnl-step__label">待还负债与预收</span>
+              <strong className="pnl-step__val">{money(summary.total_liabilities)}</strong>
+            </div>
+            <span className="pnl-op" aria-hidden="true">=</span>
+            <div className="pnl-step pnl-step--highlight">
+              <span className="pnl-step__label">已知净资产</span>
+              <strong className={`pnl-step__val ${nw >= 0 ? "pos-text" : "neg-text"}`}>{signedMoney(nw)}</strong>
+            </div>
+          </div>
+          <div className="balance-summary__cta">
+            {pending > 0 ? <span className="book-badge book-badge--warn">待补 {pending} 项</span> : null}
+            <span className="balance-summary__link">查看全部账户 <CaretRightIcon weight="bold" /></span>
+          </div>
+        </div>
+        <div className="balance-summary__meta">
+          <span>银行与现金 {money(summary.cash_total)}</span>
+          <span>交易所与链上 {money(summary.crypto_total)}</span>
+          <span>上游备货 {money(summary.supplier_total)}</span>
+          <span className="balance-summary__hint">流量与存量衔接：上方净额反映周期进出，这里显示各账户当前真实剩余。</span>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+const BALANCE_GROUP_ICONS = {
+  cash: BankIcon,
+  crypto: CoinsIcon,
+  supplier: StorefrontIcon,
+  liability: CreditCardIcon,
+};
+
+const SOURCE_BADGES = {
+  live_api: { label: "实时接口", cls: "book-badge--pos" },
+  ledger_snapshot: { label: "流水最新", cls: "" },
+  manual: { label: "手动校准", cls: "book-badge--brand" },
+  pending: { label: "待校准", cls: "book-badge--warn" },
+};
+
+const shortAsOf = (val) => {
+  const s = String(val || "").replace("T", " ").trim();
+  if (!s) return "—";
+  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(s)) return s.slice(5, 16);
+  return s.slice(0, 10);
+};
+
+function BalancesView({ refreshTick }) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setError("");
+    fetchJson("/api/balances")
+      .then((res) => { if (alive) setData(res); })
+      .catch((err) => { if (alive) setError(`读取资产余额失败：${err.message}`); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [refreshTick]);
+
+  if (error) {
+    return (
+      <Card className="surface-card" style={{ borderColor: "var(--danger)" }}>
+        <CardContent style={{ padding: 14, color: "var(--danger)", fontSize: 13 }}>{error}</CardContent>
+      </Card>
+    );
+  }
+  if (!data && loading) {
+    return (
+      <div className="metrics-grid">
+        {[1, 2, 3, 4].map((n) => <Skeleton key={n} className="h-[108px] w-full rounded-xl" />)}
+      </div>
+    );
+  }
+  if (!data) return null;
+
+  const s = data.summary || {};
+  const nw = Number(s.net_worth || 0);
+  const cashGroup = (data.groups || []).find((g) => g.key === "cash");
+  const cashKnown = cashGroup ? cashGroup.count - cashGroup.pending_count : 0;
+  const fxText = data.fx?.usdt_cny ? `1U = ¥${Number(data.fx.usdt_cny).toFixed(4)}` : "暂无汇率";
+  const syncedShort = data.synced_at ? data.synced_at.replace("T", " ").slice(0, 16) : "";
+  const pending = data.pending || [];
+
+  return (
+    <div className="view-enter" key="balances">
+      <section className="metrics-grid">
+        <MetricCard
+          label="当前已知总资产"
+          value={money(s.total_assets)}
+          sub={`现金 ${money(s.cash_total)} · 链上 ${money(s.crypto_total)} · 上游 ${money(s.supplier_total)}`}
+          help="所有已接入实时接口、流水快照与手动校准账户的人民币折算总和"
+        />
+        <MetricCard
+          label="现金与银行卡"
+          value={money(s.cash_total)}
+          sub={`已接入 ${cashKnown} 个${s.pending_count ? ` · 待补 ${s.pending_count} 个` : ""}`}
+          help="含商家可用余额与银行卡最新流水余额；无开放接口的个人钱包需手动补录"
+        />
+        <MetricCard
+          label="待还负债与预收款"
+          value={money(s.total_liabilities)}
+          valueTone={Number(s.total_liabilities || 0) > 0 ? "neg" : ""}
+          sub={`分期借款 ${money(s.debt_plans_liabilities)}${Number(s.customer_wallet_liability || 0) > 0 ? ` · 客户预收 ${money(s.customer_wallet_liability)}` : ""}`}
+          help="进行中分期剩余待还本息 + 客户已充值未消费钱包余额（履约义务）"
+        />
+        <MetricCard
+          label="已知净资产"
+          value={signedMoney(nw)}
+          valueTone={nw >= 0 ? "pos" : "neg"}
+          sub={`${fxText}${syncedShort ? ` · 同步 ${syncedShort.slice(5)}` : ""}`}
+          help="当前已知总资产减去待还负债与客户预收款（不含尚未录入的个人钱包与未出账单）"
+        />
+      </section>
+
+      {pending.length > 0 ? (
+        <Card className="surface-card pending-bal-banner">
+          <CardContent className="pending-bal-banner__body">
+            <span className="pending-bal-icon"><WarningCircleIcon weight="bold" /></span>
+            <div className="pending-bal-copy">
+              <strong>{pending.length} 个账户待手动补录余额（无开放查询接口）</strong>
+              <p>
+                {pending.map((p) => p.label).join("、")}。
+                在私有目录 <code>config.json</code> 的 <code>manual_balances</code> 填入当前余额与日期并重启 <code>pfin ui</code>，即可纳入净资产汇总。
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      <section className="split-2">
+        {(data.groups || []).map((g) => {
+          const Icon = BALANCE_GROUP_ICONS[g.key] || WalletIcon;
+          const isLiab = g.key === "liability";
+          return (
+            <Card className="surface-card" key={g.key}>
+              <CardHeader className="section-header">
+                <div>
+                  <CardTitle className="bal-card-title">
+                    <Icon weight="bold" className="bal-card-icon" />
+                    <span>{g.label}</span>
+                  </CardTitle>
+                  <CardDescription>
+                    {g.count} 项{g.pending_count > 0 ? `（含 ${g.pending_count} 项待补）` : ""}
+                  </CardDescription>
+                </div>
+                <CardAction>
+                  <strong className={`bal-group-total ${isLiab && Number(g.total_cny || 0) > 0 ? "neg-text" : ""}`}>
+                    {isLiab ? `−${money(g.total_cny)}` : money(g.total_cny)}
+                  </strong>
+                </CardAction>
+              </CardHeader>
+              <CardContent className="table-card__content">
+                {g.items.length === 0 ? (
+                  <div className="empty-state">暂无账户记录</div>
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>账户 / 来源</TableHead>
+                        <TableHead>更新时间</TableHead>
+                        <TableHead className="numeric">折合人民币</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {g.items.map((item) => {
+                        const badge = SOURCE_BADGES[item.source] || { label: item.source, cls: "" };
+                        const isPending = item.status === "pending";
+                        const isForeign = !isPending && item.currency && item.currency !== "CNY";
+                        return (
+                          <TableRow key={item.id}>
+                            <TableCell>
+                              <div className="bal-row-top">
+                                <span className="bal-row-name">{item.label}</span>
+                                <span className={`book-badge ${badge.cls}`}>{badge.label}</span>
+                                {item.stale ? <span className="book-badge book-badge--warn">较旧</span> : null}
+                              </div>
+                              {item.note ? <div className="bal-row-note">{item.note}</div> : null}
+                            </TableCell>
+                            <TableCell className="mono muted-text">{shortAsOf(item.as_of)}</TableCell>
+                            <TableCell className="numeric">
+                              {isPending ? (
+                                <span className="bal-pending-val">待填写</span>
+                              ) : (
+                                <div className="bal-amt-stack">
+                                  <span className={isLiab ? "neg-text" : ""}>
+                                    {isLiab ? `−${money(item.cny_value)}` : money(item.cny_value)}
+                                  </span>
+                                  {isForeign ? (
+                                    <span className="bal-amt-sub">{item.currency === "USD" ? `$${usdFmt(item.amount)}` : `${usdFmt(item.amount)} ${item.currency}`}</span>
+                                  ) : null}
+                                </div>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                    <TableFooter>
+                      <TableRow>
+                        <TableCell colSpan={2}>{isLiab ? "负债与预收小计" : "小计"}</TableCell>
+                        <TableCell className={`numeric ${isLiab && Number(g.total_cny || 0) > 0 ? "neg-text" : ""}`}>
+                          {isLiab ? `−${money(g.total_cny)}` : money(g.total_cny)}
+                        </TableCell>
+                      </TableRow>
+                    </TableFooter>
+                  </Table>
+                )}
+              </CardContent>
+            </Card>
+          );
+        })}
+      </section>
+    </div>
+  );
+}
+
 function DebtsView({ period, onOpenEvent }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -1699,6 +1945,7 @@ export function App() {
   const [loading, setLoading] = useState(false);
   const [metaLoading, setMetaLoading] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
   const [error, setError] = useState("");
   const [dark, setDark] = useState(() => {
     try { return window.localStorage.getItem("pfin-theme") === "dark"; } catch { return false; }
@@ -1742,6 +1989,7 @@ export function App() {
   useEffect(() => { loadMeta(false); }, [loadMeta]);
 
   const refreshAll = () => {
+    setRefreshTick((t) => t + 1);
     loadOverview(period);
     loadMeta(true);
   };
@@ -1913,6 +2161,7 @@ export function App() {
                   />
                 </section>
                 <PnlWaterfallStrip pnl={pnl} externalPnl={extPnl} reconciliation={recon} />
+                <BalanceSummaryStrip summary={overview.balance_summary} onOpenBalances={() => setNav("balances")} />
                 <section className="insight-grid">
                   <TrendChart overview={overview} mode={trendMode} onModeChange={setTrendMode} />
                   <ActionPanel actions={overview.actions} onAction={(a) => setNav(a.tab || "invest")} />
@@ -2046,6 +2295,10 @@ export function App() {
                   onOpenEvent={setSelectedEvent}
                 />
               </div>
+            ) : null}
+
+            {nav === "balances" ? (
+              <BalancesView refreshTick={refreshTick} />
             ) : null}
 
             {nav === "debts" ? (

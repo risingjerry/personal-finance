@@ -527,9 +527,11 @@ def overview_data(period: str = '6m') -> dict:
     personal_categories = getattr(c, 'personal_categories', []) or []
     available_categories = _available_categories(personal_categories)
     if not c.db.is_file():
+        empty_bal = balances_data(debt_full={'summary': {'total_remaining_debt': '0.00'}, 'plans': []})
         return {
             'selected': period, 'months': [], 'kpis': {}, 'prev_kpis': None, 'pnl': {}, 'prev_pnl': None,
             'external_pnl': None, 'reconciliation': None, 'debt_summary': None,
+            'balance_summary': empty_bal['summary'],
             'project_labels': project_labels, 'available_categories': available_categories,
             'monthly': [], 'daily': [],
             'actions': [], 'personal_categories': [], 'business_projects': [],
@@ -815,6 +817,8 @@ def overview_data(period: str = '6m') -> dict:
 
     debt_full = debts_data(period)
     debt_summary = debt_full.get('summary')
+    all_debt_full = debt_full if (period or '').strip() == 'all' else debts_data('all')
+    balance_summary = balances_data(debt_full=all_debt_full).get('summary')
 
     return {
         'selected': period,
@@ -826,6 +830,7 @@ def overview_data(period: str = '6m') -> dict:
         'external_pnl': external_pnl,
         'reconciliation': reconciliation,
         'debt_summary': debt_summary,
+        'balance_summary': balance_summary,
         'project_labels': project_labels,
         'available_categories': available_categories,
         'monthly': monthly_out,
@@ -853,6 +858,347 @@ def overview_data(period: str = '6m') -> dict:
             'stale_ledgers': stale_ledgers,
             'storage': h['storage'],
         },
+    }
+
+
+_BAL_RE = re.compile(r'余额[:：\s¥￥]*([0-9][0-9,]*\.[0-9]{2})')
+_TAIL_RE = re.compile(r'尾号\s*(\d{4})')
+
+
+def _norm_ts(raw: str) -> str:
+    s = str(raw or '').strip().replace('T', ' ')
+    m = re.match(r'^(\d{4}-\d{2}-\d{2})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?', s)
+    if not m:
+        return s[:19]
+    hh = (m.group(2) or '00').zfill(2)
+    mm = m.group(3) or '00'
+    ss = m.group(4) or '00'
+    return f'{m.group(1)} {hh}:{mm}:{ss}'
+
+
+def _extract_sqlite_bank_balances(
+    db: sqlite3.Connection,
+    accounts_cfg: dict | None = None,
+    cards_cfg: dict | None = None,
+    ignore_accounts: set[str] | None = None,
+) -> list[dict]:
+    """Extract the newest reported bank-card balance per account from SQLite observations."""
+    ignored = ignore_accounts or set()
+    accts = accounts_cfg or {}
+    cards = cards_cfg or {}
+    best: dict[str, tuple[str, int, dict]] = {}
+
+    rows = db.execute(
+        """SELECT rowid, source, dataset, occurred_raw, payload
+           FROM observations
+           WHERE source='bank_sms'
+              OR (source='phone' AND dataset LIKE '%bank-account%')"""
+    )
+    for rowid, source, dataset, occ_raw, payload_str in rows:
+        if not payload_str:
+            continue
+        try:
+            d = json.loads(payload_str)
+        except Exception:
+            continue
+        if not isinstance(d, dict):
+            continue
+
+        acct_id = ''
+        bal: Decimal | None = None
+        as_of = str(d.get('occurred') or occ_raw or '').strip()
+
+        if source == 'bank_sms':
+            if d.get('balance') in (None, ''):
+                continue
+            bal = _dec(str(d['balance']).replace(',', ''))
+            bank_slug = str(d.get('bank') or dataset.split('-')[0]).strip().lower()
+            card_tail = str(d.get('card') or '').strip()
+            acct_id = f'{bank_slug}:{card_tail}' if card_tail else bank_slug
+        else:
+            raw = str(d.get('raw') or '')
+            m_bal = _BAL_RE.search(raw)
+            if not m_bal:
+                continue
+            bal = _dec(m_bal.group(1).replace(',', ''))
+            slug = str(d.get('app') or dataset).split('_bank')[0].split('-')[0].strip().lower()
+            tail = str(cards.get(f'{source}/{dataset}') or '').strip()
+            if not tail:
+                m_tail = _TAIL_RE.search(raw)
+                if m_tail:
+                    tail = m_tail.group(1)
+            acct_id = f'{slug}:{tail}' if tail else slug
+
+        if not acct_id or acct_id in ignored or bal is None:
+            continue
+        ts_key = _norm_ts(as_of)
+        prev = best.get(acct_id)
+        if prev is None or (ts_key, rowid) > (prev[0], prev[1]):
+            label = str((accts.get(acct_id) or {}).get('label') or acct_id)
+            best[acct_id] = (ts_key, rowid, {
+                'id': acct_id,
+                'label': label,
+                'group': 'cash',
+                'currency': 'CNY',
+                'amount': _fmt(bal),
+                'cny_value': _fmt(bal),
+                'source': 'ledger_snapshot',
+                'status': 'ok',
+                'stale': False,
+                'as_of': as_of,
+                'note': f'来自 {source}/{dataset}',
+                'breakdown': [],
+            })
+    return [best[k][2] for k in sorted(best)]
+
+
+def _load_external_balances() -> dict | None:
+    """Load optional external live-balances snapshot (relative to PFIN_HOME or absolute path)."""
+    c = cfg()
+    raw_ref = getattr(c, 'external_balances', None)
+    path = Path(raw_ref).expanduser() if raw_ref else (c.home / 'external-balances.json')
+    if raw_ref and not path.is_absolute():
+        path = c.home / raw_ref
+    if not path.is_file():
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def balances_data(debt_full: dict | None = None) -> dict:
+    """Unified Balance Sheet: SQLite bank snapshots + external live balances + manual slots + liabilities."""
+    c = cfg()
+    accounts_cfg = getattr(c, 'accounts', {}) or {}
+    cards_cfg = getattr(c, 'cards', {}) or {}
+    ignored = set(((getattr(c, 'sync', {}) or {}).get('health') or {}).get('ignore_accounts') or [])
+    manual_cfg = getattr(c, 'manual_balances', []) or []
+    today = dt.datetime.now(c.tz).date()
+
+    items: dict[str, dict] = {}
+
+    if c.db.is_file():
+        db = connect(c.db, readonly=True)
+        try:
+            for item in _extract_sqlite_bank_balances(db, accounts_cfg, cards_cfg, ignored):
+                items[item['id']] = item
+        finally:
+            db.close()
+
+    ext_doc = _load_external_balances() or {}
+    fx = ext_doc.get('fx') or {}
+    usdt_cny = _dec(fx.get('usdt_cny'))
+    ext_errors = ext_doc.get('errors') or []
+    synced_at = str(ext_doc.get('synced_at') or '')
+
+    for raw in (ext_doc.get('accounts') or []):
+        if not isinstance(raw, dict) or not raw.get('id'):
+            continue
+        aid = str(raw['id'])
+        src = str(raw.get('source') or 'live_api')
+        as_of = str(raw.get('as_of') or synced_at)
+        existing = items.get(aid)
+        if existing is not None:
+            if src != 'live_api' and _norm_ts(as_of) < _norm_ts(existing.get('as_of', '')):
+                continue
+        cur = str(raw.get('currency') or 'CNY').upper()
+        amt = _dec(raw.get('amount'))
+        if raw.get('cny_value') not in (None, ''):
+            cny_v = _dec(raw['cny_value'])
+        elif cur == 'CNY':
+            cny_v = amt
+        elif cur in ('USD', 'USDT') and usdt_cny > 0:
+            cny_v = amt * usdt_cny
+        else:
+            cny_v = amt
+        acct_lbl = str((accounts_cfg.get(aid) or {}).get('label') or '').strip()
+        items[aid] = {
+            'id': aid,
+            'label': str(raw.get('label') or acct_lbl or aid),
+            'group': str(raw.get('group') or 'supplier'),
+            'currency': cur,
+            'amount': _fmt(amt),
+            'cny_value': _fmt(cny_v),
+            'source': src,
+            'status': 'ok',
+            'stale': bool(raw.get('stale')),
+            'as_of': as_of,
+            'note': str(raw.get('note') or ''),
+            'breakdown': raw.get('breakdown') or [],
+        }
+
+    # Merge manual_balances (supports calibrated values and pending placeholders)
+    for entry in manual_cfg:
+        if not isinstance(entry, dict) or not entry.get('id'):
+            continue
+        aid = str(entry['id'])
+        group = str(entry.get('group') or 'cash')
+        cur = str(entry.get('currency') or 'CNY').upper()
+        is_pending = entry.get('status') == 'pending' or entry.get('amount') in (None, '')
+        if is_pending:
+            existing = items.get(aid)
+            if existing is not None and existing.get('source') == 'live_api':
+                continue
+            items[aid] = {
+                'id': aid,
+                'label': str(entry.get('label') or aid),
+                'group': group,
+                'currency': cur,
+                'amount': None,
+                'cny_value': None,
+                'source': 'pending',
+                'status': 'pending',
+                'stale': False,
+                'as_of': str(entry.get('as_of') or ''),
+                'note': str(entry.get('note') or '无开放余额接口，待手动校准'),
+                'breakdown': [],
+            }
+            continue
+        amt = _dec(entry.get('amount'))
+        if entry.get('cny_value') not in (None, ''):
+            cny_v = _dec(entry['cny_value'])
+        elif cur == 'CNY':
+            cny_v = amt
+        elif cur in ('USD', 'USDT') and usdt_cny > 0:
+            cny_v = amt * usdt_cny
+        else:
+            cny_v = amt
+        items[aid] = {
+            'id': aid,
+            'label': str(entry.get('label') or aid),
+            'group': group,
+            'currency': cur,
+            'amount': _fmt(amt),
+            'cny_value': _fmt(cny_v),
+            'source': 'manual',
+            'status': 'ok',
+            'stale': False,
+            'as_of': str(entry.get('as_of') or ''),
+            'note': str(entry.get('note') or '手动校准'),
+            'breakdown': [],
+        }
+
+    # Liabilities: active debt plans + external customer wallet liability
+    debts = debt_full if debt_full is not None else debts_data('all')
+    debt_plans_total = Decimal(0)
+    for pl in (debts.get('plans') or []):
+        rem = _dec(pl.get('remaining_amount'))
+        if pl.get('status') == 'active' and rem > Decimal('0.005'):
+            debt_plans_total += rem
+            items[f"debt:{pl.get('id') or pl.get('name')}"] = {
+                'id': f"debt:{pl.get('id') or pl.get('name')}",
+                'label': str(pl.get('name') or '分期借款'),
+                'group': 'liability',
+                'currency': 'CNY',
+                'amount': _fmt(rem),
+                'cny_value': _fmt(rem),
+                'source': 'ledger_snapshot',
+                'status': 'ok',
+                'stale': False,
+                'as_of': str(pl.get('next_due_date') or ''),
+                'note': f"剩余 {pl.get('remaining_installments', 0)}/{pl.get('total_installments', 0)} 期 · {pl.get('lender') or ''}".strip(' ·'),
+                'breakdown': [],
+            }
+
+    ext_pnl = _load_external_pnl('all', [])
+    cust_wallet_liab = Decimal(0)
+    if ext_pnl is not None:
+        cw = _dec(ext_pnl.get('customer_wallet_liability'))
+        if cw > Decimal('0.005'):
+            cust_wallet_liab = cw
+            items['liability:customer_wallet'] = {
+                'id': 'liability:customer_wallet',
+                'label': '客户未消费钱包余额（预收款）',
+                'group': 'liability',
+                'currency': 'CNY',
+                'amount': _fmt(cw),
+                'cny_value': _fmt(cw),
+                'source': 'live_api',
+                'status': 'ok',
+                'stale': False,
+                'as_of': str(ext_pnl.get('synced_at') or ''),
+                'note': '客户已充值未消费余额，属履约义务而非自有现金',
+                'breakdown': [],
+            }
+
+    # Mark snapshot entries older than 14 days as stale (except active debt due dates)
+    for item in items.values():
+        if item.get('status') == 'ok' and item.get('source') == 'ledger_snapshot' and item.get('group') != 'liability':
+            dstr = str(item.get('as_of') or '')[:10]
+            if re.fullmatch(r'\d{4}-\d{2}-\d{2}', dstr):
+                try:
+                    age_days = (today - dt.date.fromisoformat(dstr)).days
+                    if age_days > 14:
+                        item['stale'] = True
+                except ValueError:
+                    pass
+
+    group_defs = [
+        ('cash', '银行卡与现金钱包'),
+        ('crypto', '交易所与链上资产'),
+        ('supplier', '业务上游备货钱包'),
+        ('liability', '待还负债与预收款'),
+    ]
+    buckets: dict[str, list[dict]] = {gk: [] for gk, _ in group_defs}
+    for item in items.values():
+        gk = item['group'] if item['group'] in buckets else 'supplier'
+        buckets[gk].append(item)
+
+    for gk in buckets:
+        buckets[gk].sort(key=lambda x: (1 if x.get('status') == 'pending' else 0, -float(_dec(x.get('cny_value'))), x['id']))
+
+    groups_out = []
+    totals: dict[str, Decimal] = {}
+    for gk, glabel in group_defs:
+        gitems = buckets[gk]
+        gsum = sum((_dec(x['cny_value']) for x in gitems if x.get('status') != 'pending'), Decimal(0))
+        totals[gk] = gsum
+        groups_out.append({
+            'key': gk,
+            'label': glabel,
+            'total_cny': _fmt(gsum),
+            'count': len(gitems),
+            'pending_count': sum(1 for x in gitems if x.get('status') == 'pending'),
+            'items': gitems,
+        })
+
+    total_assets = totals['cash'] + totals['crypto'] + totals['supplier']
+    total_liab = totals['liability']
+    manual_liab = total_liab - debt_plans_total - cust_wallet_liab
+    net_worth = total_assets - total_liab
+    all_items = [x for g in groups_out for x in g['items']]
+    pending_items = [x for x in all_items if x.get('status') == 'pending']
+    stale_count = sum(1 for x in all_items if x.get('stale'))
+    known_assets_count = sum(1 for x in all_items if x.get('group') != 'liability' and x.get('status') != 'pending')
+
+    return {
+        'synced_at': synced_at,
+        'fx': {
+            'usdt_cny': str(fx.get('usdt_cny') or '') if fx.get('usdt_cny') else None,
+            'fx_source': fx.get('fx_source'),
+            'prices_usd': fx.get('prices_usd') or {},
+        },
+        'summary': {
+            'total_assets': _fmt(total_assets),
+            'cash_total': _fmt(totals['cash']),
+            'crypto_total': _fmt(totals['crypto']),
+            'supplier_total': _fmt(totals['supplier']),
+            'total_liabilities': _fmt(total_liab),
+            'debt_plans_liabilities': _fmt(debt_plans_total),
+            'customer_wallet_liability': _fmt(cust_wallet_liab),
+            'manual_liabilities': _fmt(max(Decimal(0), manual_liab)),
+            'net_worth': _fmt(net_worth),
+            'known_accounts_count': known_assets_count,
+            'pending_count': len(pending_items),
+            'stale_count': stale_count,
+            'usdt_cny': str(fx.get('usdt_cny') or '') if fx.get('usdt_cny') else None,
+            'synced_at': synced_at,
+        },
+        'groups': groups_out,
+        'pending': pending_items,
+        'errors': ext_errors,
     }
 
 
@@ -1610,6 +1956,8 @@ def make_handler():
                         self.end_headers()
                 elif parsed.path == '/api/overview':
                     self._json(overview_data(one('period', '6m')))
+                elif parsed.path == '/api/balances':
+                    self._json(balances_data())
                 elif parsed.path == '/api/debts':
                     self._json(debts_data(one('period', 'all')))
                 elif parsed.path == '/api/events':

@@ -412,6 +412,101 @@ class UITests(unittest.TestCase):
             self.assertEqual(ov['reconciliation']['true_cash_after_spend_and_debt'], '500.00')
             self.assertEqual(ov['reconciliation']['delta_rmb_minus_external'], '500.00')
 
+    def test_balances_endpoint_and_net_worth(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as td:
+            ext_bal = Path(td) / 'external-balances.json'
+            ext_bal.write_text(json.dumps({
+                'schema': 'pfin.external_balances.v1',
+                'synced_at': '2026-12-28T17:00:00+08:00',
+                'fx': {'usdt_cny': '6.5000', 'fx_source': 'test'},
+                'accounts': [
+                    {'id': 'banka:1111', 'label': 'Bank A Live', 'group': 'cash', 'currency': 'CNY',
+                     'amount': '1500.00', 'cny_value': '1500.00', 'source': 'live_api',
+                     'as_of': '2026-12-28T17:00:00+08:00', 'note': 'live'},
+                    {'id': 'ex1', 'label': 'Exchange 1', 'group': 'crypto', 'currency': 'USD',
+                     'amount': '100.00', 'cny_value': '650.00', 'source': 'live_api',
+                     'as_of': '2026-12-28T17:00:00+08:00', 'note': 'USDT 100'},
+                    {'id': 'sup1', 'label': 'Supplier 1', 'group': 'supplier', 'currency': 'CNY',
+                     'amount': '300.00', 'cny_value': '300.00', 'source': 'live_api',
+                     'as_of': '2026-12-28T17:00:00+08:00', 'note': 'ok'},
+                ],
+                'errors': [],
+            }), encoding='utf-8')
+            ext_pnl = Path(td) / 'external-pnl.json'
+            ext_pnl.write_text(json.dumps({
+                'customer_wallet_liability': '120.00',
+                'months': {'2026-12': {'days_covered': 1, 'revenue': '0.00', 'cost': '0.00', 'net_profit': '0.00', 'daily': []}},
+            }), encoding='utf-8')
+            c = _env.isolated(
+                sync={'connectors': {}, 'health': {'ignore_accounts': ['bankc:9999']}},
+                accounts={'bankb:2222': {'label': 'Bank B Label'}},
+                cards={'phone/bankb_bank-account': '2222'},
+                external_balances=str(ext_bal),
+                external_pnl=str(ext_pnl),
+                manual_balances=[
+                    {'id': 'wallet:manual', 'label': 'Manual Wallet', 'group': 'cash', 'currency': 'CNY', 'amount': '200.00', 'as_of': '2026-12-28'},
+                    {'id': 'wallet:pending', 'label': 'Pending Wallet', 'group': 'cash', 'currency': 'CNY', 'status': 'pending'},
+                    {'id': 'card:unbilled', 'label': 'Unbilled Card', 'group': 'liability', 'currency': 'CNY', 'amount': '50.00', 'as_of': '2026-12-28'},
+                ],
+                debt_plans=[
+                    {'id': 'dp1', 'name': 'Test Plan', 'lender': 'L', 'principal': '1000.00',
+                     'installment_amount': '250.00', 'total_installments': 4, 'status': 'active',
+                     'due_day': 10, 'match_counterparty': 'L', 'match_amount': '250.00'},
+                ],
+            )
+            db = connect(c.db)
+            try:
+                db.execute("INSERT INTO documents VALUES ('d1','x','phone',1)")
+                obs = [
+                    ('d1', 'o1', 'bank_sms', 'banka-debit_txn', 'rk1', 'id1', '2026-12-20 10:00', 'UTC+8',
+                     json.dumps({'bank': 'banka', 'card': '1111', 'balance': '999.00', 'occurred': '2026-12-20 10:00'})),
+                    ('d1', 'o2', 'phone', 'bankb_bank-account', 'rk2', 'id2', '2026-12-27 08:00:00', 'UTC+8',
+                     json.dumps({'app': 'bankb_bank', 'raw': '支出100.00 余额: 500.50', 'occurred': '2026-12-27 08:00:00'})),
+                    ('d1', 'o3', 'phone', 'bankc_bank-account', 'rk3', 'id3', '2026-12-27 08:00:00', 'UTC+8',
+                     json.dumps({'app': 'bankc_bank', 'raw': '尾号9999 余额: 888.00', 'occurred': '2026-12-27 08:00:00'})),
+                ]
+                db.executemany('INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?)', obs)
+                db.commit()
+            finally:
+                db.close()
+
+            srv = create_server(port=0)
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                base = f'http://127.0.0.1:{srv.server_address[1]}'
+                with urllib.request.urlopen(base + '/api/balances', timeout=5) as resp:
+                    bal = json.loads(resp.read().decode('utf-8'))
+                with urllib.request.urlopen(base + '/api/overview?period=latest', timeout=5) as resp:
+                    ov = json.loads(resp.read().decode('utf-8'))
+                req = urllib.request.Request(base + '/api/balances', method='POST')
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=5)
+                self.assertEqual(ctx.exception.code, 405)
+                ctx.exception.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+            s = bal['summary']
+            # cash = banka live(1500) + bankb sqlite(500.50) + manual(200) = 2200.50 (bankc ignored, pending excluded)
+            self.assertEqual(s['cash_total'], '2200.50')
+            self.assertEqual(s['crypto_total'], '650.00')
+            self.assertEqual(s['supplier_total'], '300.00')
+            self.assertEqual(s['total_assets'], '3150.50')
+            # liabilities = debt plan(1000) + customer wallet(120) + manual card(50) = 1170.00
+            self.assertEqual(s['total_liabilities'], '1170.00')
+            self.assertEqual(s['net_worth'], '1980.50')
+            self.assertEqual(s['pending_count'], 1)
+            self.assertEqual(ov['balance_summary']['net_worth'], '1980.50')
+            cash_items = {x['id']: x for g in bal['groups'] if g['key'] == 'cash' for x in g['items']}
+            self.assertEqual(cash_items['banka:1111']['source'], 'live_api')
+            self.assertEqual(cash_items['bankb:2222']['label'], 'Bank B Label')
+            self.assertNotIn('bankc:9999', cash_items)
+            self.assertEqual(cash_items['wallet:pending']['status'], 'pending')
+
 
 if __name__ == '__main__':
     unittest.main()

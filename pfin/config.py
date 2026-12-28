@@ -33,6 +33,8 @@ class Config:
   self.project_labels=c.get('project_labels',{})
   # Optional external authoritative P&L snapshot file (relative to PFIN_HOME or absolute path) and debt plans.
   self.external_pnl=c.get('external_pnl')
+  self.external_balances=c.get('external_balances')
+  self.manual_balances=c.get('manual_balances',[])
   self.debt_plans=c.get('debt_plans',[])
   self.debt_channels=c.get('debt_channels',[])
   self.personal_categories=c.get('personal_categories',[])
