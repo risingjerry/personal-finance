@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { runSync, planYears, yearWindow, chunk } = require('../src/sync');
+const { runSync, planYears, yearWindow, chunk, splitWindow } = require('../src/sync');
 const { readMeta, loadBills } = require('../src/store');
 const { CliError, codes } = require('../src/errors');
 const { buildZip, statementCsv, yearRows } = require('./helpers/fixtures');
@@ -199,4 +199,18 @@ test('a rate-limited year is split into smaller windows instead of backing off',
   assert.equal(meta.status, 'complete');
   assert.equal(meta.partial, false);
   assert.deepEqual(meta.parts.map((p) => [p.begin, p.end]), [['2024-01-01', '2025-01-01']]);
+});
+
+test('splitWindow splits a 2-month partial window at the next month boundary', () => {
+  const twoMo = splitWindow({ begin: '2026-11-01', end: '2026-12-29', years: [2026] });
+  assert.deepEqual(twoMo.map((w) => [w.begin, w.end]), [
+    ['2026-11-01', '2026-12-01'],
+    ['2026-12-01', '2026-12-29'],
+  ]);
+  const crossYr = splitWindow({ begin: '2026-12-01', end: '2027-01-20', years: [2026, 2027] });
+  assert.deepEqual(crossYr.map((w) => [w.begin, w.end]), [
+    ['2026-12-01', '2027-01-01'],
+    ['2027-01-01', '2027-01-20'],
+  ]);
+  assert.equal(splitWindow({ begin: '2026-11-01', end: '2026-12-01', years: [2026] }), null);
 });

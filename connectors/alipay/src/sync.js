@@ -139,6 +139,11 @@ function isFullYearWindow(w, { today = shanghaiToday() } = {}) {
  * small enough that splitting would not help (the service rejects on size, and
  * one-month windows are known to render).
  */
+function nextMonthStart(ym) {
+  const [y, m] = ym.split('-').map(Number);
+  return m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
+}
+
 function splitWindow(w) {
   const b = Date.parse(`${w.begin}T00:00:00Z`);
   const e = Date.parse(`${w.end}T00:00:00Z`);
@@ -146,7 +151,8 @@ function splitWindow(w) {
   const days = (e - b) / 86400000;
   if (!(days > 32)) return null;
   const mid = new Date(b + Math.floor(days / 2) * 86400000).toISOString().slice(0, 7);
-  const cut = `${mid}-01`;
+  let cut = `${mid}-01`;
+  if (cut <= w.begin) cut = nextMonthStart(w.begin.slice(0, 7));
   if (cut <= w.begin || cut >= w.end) return null;
   return [
     { ...w, begin: w.begin, end: cut, label: `${w.years.join('-')} ${w.begin}..${cut}`, split: true },

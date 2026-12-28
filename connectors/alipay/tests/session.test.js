@@ -14,6 +14,14 @@ test('downloadUrl builds the verified query string', () => {
   );
 });
 
+test('inclusiveEndDate converts half-open end to inclusive endDate and caps at today', () => {
+  assert.equal(alipay.inclusiveEndDate('2026-12-01', '2026-12-29', '2026-12-28'), '2026-12-28');
+  assert.equal(alipay.inclusiveEndDate('2026-11-01', '2026-12-01', '2026-12-28'), '2026-11-30');
+  assert.equal(alipay.inclusiveEndDate('2024-01-01', '2025-01-01', '2026-12-28'), '2024-12-31');
+  assert.equal(alipay.inclusiveEndDate('2026-12-28', '2026-12-29', '2026-12-28'), '2026-12-28');
+  assert.equal(alipay.inclusiveEndDate('2026-12-01', '2026-12-31', '2026-12-28'), '2026-12-28');
+});
+
 test('standardUrl only adds parameters when a range is given', () => {
   assert.equal(alipay.standardUrl(), 'https://consumeprod.alipay.com/record/standard.htm');
   const u = new URL(alipay.standardUrl({ begin: '2025-01-01', end: '2026-01-01' }));

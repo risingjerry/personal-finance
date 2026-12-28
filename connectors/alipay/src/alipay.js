@@ -5,7 +5,7 @@
 // Nothing here ever performs a state-changing action: only record/*.htm GETs and
 // the read-only record/download.resource POST (the statement export).
 const { CliError, codes } = require('./errors');
-const { alipayDate, safeUrl } = require('./util');
+const { addDays, alipayDate, safeUrl, shanghaiToday } = require('./util');
 
 const ORIGIN = 'https://consumeprod.alipay.com';
 const AUTH_ORIGIN = 'https://auth.alipay.com';
@@ -178,8 +178,14 @@ async function pollBodyText(page, { timeoutMs, intervalMs = 400, until = () => f
  * @returns {Promise<{ok:true, buffer:Buffer, fileName:string, meta:object}
  *                  | {ok:false, code:string, detail:object}>}
  */
+function inclusiveEndDate(begin, end, today = shanghaiToday()) {
+  let inc = end > begin ? addDays(end, -1) : end;
+  if (today && inc > today) inc = today;
+  return inc < begin ? begin : inc;
+}
+
 async function exportRange({ page, begin, end, timeoutMs = 180000, checkTimeoutMs = 90000, log = () => {} }) {
-  const url = downloadUrl({ begin, end });
+  const url = downloadUrl({ begin, end: inclusiveEndDate(begin, end) });
   const t0 = Date.now();
   log(`export ${begin}..${end}: loading download.htm`);
   await page.navigate(url, { timeoutMs: 60000 });
@@ -279,6 +285,7 @@ module.exports = {
   ensurePersonalRecordView,
   STANDARD_PAGE,
   downloadUrl,
+  inclusiveEndDate,
   standardUrl,
   classifySession,
   classifyDownloadPage,
