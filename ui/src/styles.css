@@ -52,6 +52,7 @@
   --brand-hover: #4f46e5;
   --brand-bar: #d9dcfb;
   --brand-soft: #eef0fd;
+  --cost-bar: #d8dee8;
   --positive: #059669;
   --positive-bg: rgba(5, 150, 105, 0.09);
   --warning: #b45309;
@@ -100,6 +101,7 @@
   --brand-hover: #c4b5fd;
   --brand-bar: #312e81;
   --brand-soft: rgba(167, 139, 250, 0.14);
+  --cost-bar: #334155;
   --positive: #34d399;
   --positive-bg: rgba(16, 185, 129, 0.13);
   --warning: #fbbf24;
@@ -417,7 +419,61 @@ button { -webkit-tap-highlight-color: transparent; }
   color: var(--foreground);
   font-variant-numeric: tabular-nums;
 }
+.metric-card__value--pos { color: var(--positive); }
+.metric-card__value--neg { color: var(--danger); }
 .metric-card__sub { font-size: 11.5px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; margin-top: 4px; }
+
+/* ---------- P&L Waterfall Strip ---------- */
+.pnl-strip { padding-block: 12px 13px !important; }
+.pnl-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.pnl-step {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pnl-step--highlight {
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--hairline);
+}
+.pnl-step__label {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.pnl-step__val {
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pnl-op {
+  color: var(--muted-foreground);
+  font-size: 15px;
+  font-weight: 500;
+  opacity: 0.65;
+  user-select: none;
+}
+.pnl-note {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--hairline-soft);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
 .delta-pill {
   display: inline-flex;
   align-items: center;
@@ -459,6 +515,8 @@ button { -webkit-tap-highlight-color: transparent; }
 .chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .legend-swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2.5px; }
 .legend-swatch--bar { background: var(--brand-bar); }
+.legend-swatch--cost { background: var(--cost-bar, #cbd5e1); }
+.legend-swatch--profit { width: 8px; height: 8px; border-radius: 999px; background: var(--positive); }
 .legend-swatch--line { width: 8px; height: 8px; border-radius: 999px; background: var(--brand); }
 .tooltip-row { display: flex; min-width: 140px; align-items: center; justify-content: space-between; gap: 16px; font-variant-numeric: tabular-nums; }
 
@@ -570,20 +628,51 @@ button { -webkit-tap-highlight-color: transparent; }
 .proj-label {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   white-space: nowrap;
   font-size: 12.5px;
 }
+.proj-stack { display: flex; flex-direction: column; gap: 1px; line-height: 1.25; }
+.proj-top { display: inline-flex; align-items: center; gap: 6px; }
 .proj-dot {
   width: 6px;
   height: 6px;
   border-radius: 999px;
   background: var(--brand);
-  opacity: 0.8;
+  opacity: 0.85;
   flex: 0 0 auto;
 }
+.proj-dot--pool { background: var(--warning); }
+.proj-dot--pass { background: var(--muted-foreground); opacity: 0.55; }
 .proj-prefix { color: var(--muted-foreground); font-weight: 400; }
 .proj-name { color: var(--foreground); font-weight: 600; }
+.proj-code { font-size: 10.5px; color: var(--muted-foreground); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; opacity: 0.78; }
+.role-tag {
+  font-size: 10px;
+  font-weight: 550;
+  padding: 0.5px 5px;
+  border-radius: 4px;
+  line-height: 1.4;
+}
+.role-tag--sourcing_pool { color: var(--warning); background: var(--warning-bg); }
+.role-tag--pass_through { color: var(--muted-foreground); background: var(--muted); }
+.proj-group-row [data-slot="table-cell"] {
+  padding: 6px 16px !important;
+  font-size: 11px !important;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted-foreground) !important;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--hairline-soft);
+}
+.proj-subtotal-row [data-slot="table-cell"] {
+  font-weight: 650 !important;
+  background: var(--surface-subtle);
+  border-top: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--hairline);
+}
+.proj-actions { display: inline-flex; align-items: center; gap: 6px; }
+.pnl-view-toggle { height: 28px !important; font-size: 11.5px !important; padding-inline: 10px !important; }
 
 /* ---------- Filter Bar ---------- */
 .filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 0 16px 12px; }
@@ -779,9 +868,12 @@ button { -webkit-tap-highlight-color: transparent; }
   .mobile-trigger { display: inline-flex; }
   .page-header { padding: 14px 16px 12px; gap: 10px; margin-bottom: 12px; }
   .header-actions { width: 100%; justify-content: space-between; gap: 6px; flex-wrap: nowrap; }
+  .seg-btn { padding: 0 7px; font-size: 11.5px; }
   .header-actions .period-select { min-width: 0; flex: 1 1 auto; }
   .dashboard-content { padding: 0 16px 32px; }
   .cat-row { grid-template-columns: 68px minmax(0, 1fr) 38px 78px; gap: 8px; }
+  .pnl-flow { gap: 6px 10px; }
+  .pnl-step__val { font-size: 13px; }
 }
 @media (max-width: 520px) {
   .metrics-grid { grid-template-columns: 1fr; }

@@ -99,6 +99,70 @@ class UITests(unittest.TestCase):
         self.assertEqual(ctx2.exception.code, 404)
         ctx2.exception.close()
 
+    def test_pnl_roles_labels_and_latest_period(self):
+        c = _env.isolated(
+            sync={'connectors': {}},
+            project_roles={
+                'business/pool': 'sourcing_pool',
+                'business/pass': 'pass_through',
+                'personal/reimb': 'reimburse',
+            },
+            project_labels={
+                'business/shop': '主营店铺',
+                'business/pool': '备货池',
+                'business/pass': '过手项',
+            },
+        )
+        db = connect(c.db)
+        try:
+            db.execute("INSERT INTO documents VALUES ('d1','x','wechat',1)")
+            ev_rows = [
+                # Previous month (2026-11)
+                ('p1', 'income', 'business', 'shop', 'r1', '2026-11-10T10:00:00+08:00', 1, '500.00', 1, 'alipay:work', 'C', 'o', 0, None, None),
+                ('p2', 'purchase', 'business', 'shop', 'r1', '2026-11-11T10:00:00+08:00', 1, '100.00', -1, 'alipay:work', 'S', 'o', 0, None, None),
+                # Latest month (2026-12)
+                ('c1', 'income', 'business', 'shop', 'r1', '2026-12-02T10:00:00+08:00', 1, '1000.00', 1, 'alipay:work', 'C', 'o', 0, None, None),
+                ('c2', 'purchase', 'business', 'shop', 'r1', '2026-12-03T10:00:00+08:00', 1, '200.00', -1, 'alipay:work', 'S', 'o', 0, None, None),
+                ('c3', 'p2p', 'business', 'pool', 'r2', '2026-12-04T10:00:00+08:00', 1, '300.00', -1, 'alipay', 'U', 'u', 0, None, None),
+                ('c4', 'p2p', 'business', 'pass', 'r3', '2026-12-05T10:00:00+08:00', 1, '400.00', 1, 'wechat', 'P', 'i', 0, None, None),
+                ('c5', 'purchase', 'business', 'pass', 'r3', '2026-12-05T11:00:00+08:00', 1, '420.00', -1, 'wechat', 'P', 'i', 0, None, None),
+                ('c6', 'purchase', 'personal', None, 'default', '2026-12-06T10:00:00+08:00', 1, '150.00', -1, 'wechat', 'M', 'meal', 0, None, None),
+                ('c7', 'purchase', 'personal', 'reimb', 'r4', '2026-12-07T10:00:00+08:00', 1, '90.00', -1, 'alipay', 'T', 'lab', 0, None, None),
+            ]
+            db.executemany('INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', ev_rows)
+            db.commit()
+        finally:
+            db.close()
+
+        srv = create_server(port=0)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen(f'http://127.0.0.1:{srv.server_address[1]}/api/overview?period=latest', timeout=5) as resp:
+                ov = json.loads(resp.read().decode('utf-8'))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        self.assertEqual(ov['selected'], '2026-12')
+        pnl = ov['pnl']
+        self.assertEqual(pnl['core_revenue'], '1000.00')
+        self.assertEqual(pnl['direct_cost'], '200.00')
+        self.assertEqual(pnl['sourcing_cost'], '300.00')
+        self.assertEqual(pnl['total_cost'], '500.00')
+        self.assertEqual(pnl['operating_profit'], '500.00')
+        self.assertEqual(pnl['margin_pct'], 50.0)
+        self.assertEqual(pnl['pass_through_net'], '-20.00')
+        self.assertEqual(pnl['business_net_cash'], '480.00')
+        self.assertEqual(pnl['personal_net_spend'], '150.00')
+        self.assertEqual(pnl['reimburse_pending'], '90.00')
+        self.assertEqual(pnl['final_net_savings'], '330.00')
+        self.assertEqual(ov['prev_pnl']['month'], '2026-11')
+        self.assertEqual(ov['prev_pnl']['operating_profit'], '400.00')
+        self.assertEqual([p['project'] for p in ov['business_projects']], ['business/shop', 'business/pool', 'business/pass'])
+        self.assertEqual(ov['business_projects'][0]['label'], '主营店铺')
+        self.assertEqual(ov['monthly'][-1]['operating_profit'], '500.00')
+
         req = urllib.request.Request(self.base + '/api/overview', method='POST')
         with self.assertRaises(urllib.error.HTTPError) as ctx3:
             urllib.request.urlopen(req, timeout=5)

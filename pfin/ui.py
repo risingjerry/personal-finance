@@ -124,17 +124,107 @@ def _prev_month(ym: str) -> str:
     return f'{y - 1}-12' if m == 1 else f'{y}-{m - 1:02d}'
 
 
+_ROLE_ORDER = {'operating': 0, 'sourcing_pool': 1, 'pass_through': 2}
+
+
+def _compute_pnl(rows, project_roles: dict | None = None) -> dict:
+    roles = project_roles or {}
+    core_rev = Decimal(0)
+    direct_cost = Decimal(0)
+    sourcing_in = Decimal(0)
+    sourcing_out = Decimal(0)
+    pt_in = Decimal(0)
+    pt_out = Decimal(0)
+    pers_inc = Decimal(0)
+    pers_spend = Decimal(0)
+    reimb = Decimal(0)
+
+    for r in rows:
+        if r['refunded']:
+            continue
+        amt = _dec(r['amount'])
+        intr = _dec(r['interest'])
+        net_amt = amt - intr if intr else amt
+        kind = r['kind']
+        sign = r['sign'] or 0
+        book = r['book'] or 'personal'
+        proj = r['project']
+        bk = book + (f'/{proj}' if proj else '')
+        role = roles.get(bk)
+
+        if book.startswith('business'):
+            inflow = net_amt if (kind in ('income', 'p2p', 'refund') and sign > 0) else Decimal(0)
+            outflow = (net_amt if (kind in ('purchase', 'p2p') and sign < 0) or kind == 'fee' else Decimal(0)) + intr
+            if role == 'sourcing_pool':
+                sourcing_in += inflow
+                sourcing_out += outflow
+            elif role == 'pass_through':
+                pt_in += inflow
+                pt_out += outflow
+            else:
+                core_rev += inflow
+                direct_cost += outflow
+        else:
+            if role == 'reimburse':
+                if kind == 'purchase' and sign < 0:
+                    reimb += net_amt
+                elif kind == 'refund' and sign > 0:
+                    reimb -= net_amt
+            else:
+                if kind == 'income' and sign > 0:
+                    pers_inc += net_amt
+                elif kind == 'purchase' and sign < 0:
+                    pers_spend += net_amt
+                elif kind == 'refund' and sign > 0:
+                    pers_spend -= net_amt
+                elif kind == 'fee':
+                    pers_spend += net_amt
+                pers_spend += intr
+
+    sourcing_cost = sourcing_out - sourcing_in
+    total_cost = direct_cost + sourcing_cost
+    operating_profit = core_rev - total_cost
+    pt_net = pt_in - pt_out
+    biz_net_cash = operating_profit + pt_net
+    final_net_savings = biz_net_cash + pers_inc - pers_spend
+    margin_pct = round(float(operating_profit / core_rev * 100), 1) if core_rev > 0 else None
+
+    return {
+        'core_revenue': _fmt(core_rev),
+        'direct_cost': _fmt(direct_cost),
+        'sourcing_in': _fmt(sourcing_in),
+        'sourcing_out': _fmt(sourcing_out),
+        'sourcing_cost': _fmt(sourcing_cost),
+        'total_cost': _fmt(total_cost),
+        'operating_profit': _fmt(operating_profit),
+        'margin_pct': margin_pct,
+        'pass_through_in': _fmt(pt_in),
+        'pass_through_out': _fmt(pt_out),
+        'pass_through_net': _fmt(pt_net),
+        'business_net_cash': _fmt(biz_net_cash),
+        'personal_income': _fmt(pers_inc),
+        'personal_net_spend': _fmt(pers_spend),
+        'reimburse_pending': _fmt(reimb),
+        'final_net_savings': _fmt(final_net_savings),
+    }
+
+
 def overview_data(period: str = '6m') -> dict:
     c = cfg()
+    project_roles = getattr(c, 'project_roles', {}) or {}
+    project_labels = getattr(c, 'project_labels', {}) or {}
     if not c.db.is_file():
         return {
-            'selected': period, 'months': [], 'kpis': {}, 'prev_kpis': None, 'monthly': [], 'daily': [],
+            'selected': period, 'months': [], 'kpis': {}, 'prev_kpis': None, 'pnl': {}, 'prev_pnl': None,
+            'project_labels': project_labels, 'monthly': [], 'daily': [],
             'actions': [], 'personal_categories': [], 'business_projects': [],
             'top_merchants': [], 'confirm_book_for': [], 'health_summary': {'ok': False, 'issues': 0, 'stale_ledgers': []},
         }
     db = connect(c.db, readonly=True)
     try:
         months = _months(db)
+        if (period or '').strip() == 'latest':
+            period = months[0] if months else '6m'
         where, params = _period_clause(period, months)
         kpi = {
             'personal_income': Decimal(0), 'personal_expense': Decimal(0), 'personal_refund': Decimal(0),
@@ -149,6 +239,7 @@ def overview_data(period: str = '6m') -> dict:
         merchants: dict[str, list] = collections.defaultdict(lambda: [Decimal(0), 0])
         confirm: dict[str, dict] = {}
         daily_map: dict[str, dict[str, Decimal]] = {}
+        period_rows = []
 
         is_single_month = bool(re.fullmatch(r'\d{4}-\d{2}', (period or '').strip()))
 
@@ -161,6 +252,7 @@ def overview_data(period: str = '6m') -> dict:
         for r in rows:
             if r['refunded']:
                 continue
+            period_rows.append(r)
             amt = _dec(r['amount'])
             intr = _dec(r['interest'])
             net_amt = amt - intr if intr else amt
@@ -235,27 +327,30 @@ def overview_data(period: str = '6m') -> dict:
                     item['last_at'] = day
                     item['sample'] = str(r['title'] or '')[:80]
 
+        pnl = _compute_pnl(period_rows, project_roles)
+
         prev_kpis = None
+        prev_pnl = None
         if is_single_month:
             pm = _prev_month(period.strip())
             pk = {
                 'personal_income': Decimal(0), 'personal_expense': Decimal(0),
                 'business_income': Decimal(0), 'business_expense': Decimal(0),
             }
-            has_prev = False
-            for r in db.execute(
-                "SELECT book, kind, sign, amount, interest FROM events WHERE refunded=0 AND substr(occurred,1,7)=?",
+            prev_rows = db.execute(
+                "SELECT book, project, kind, sign, amount, refunded, interest FROM events WHERE refunded=0 AND substr(occurred,1,7)=?",
                 (pm,),
-            ):
-                has_prev = True
-                amt = _dec(r['amount']) - _dec(r['interest'])
-                is_biz = (r['book'] or '').startswith('business')
-                if r['kind'] == 'income' and (r['sign'] or 0) > 0:
-                    pk['business_income' if is_biz else 'personal_income'] += amt
-                elif r['kind'] == 'purchase' and (r['sign'] or 0) < 0:
-                    pk['business_expense' if is_biz else 'personal_expense'] += amt
-            if has_prev:
+            ).fetchall()
+            if prev_rows:
+                for r in prev_rows:
+                    amt = _dec(r['amount']) - _dec(r['interest'])
+                    is_biz = (r['book'] or '').startswith('business')
+                    if r['kind'] == 'income' and (r['sign'] or 0) > 0:
+                        pk['business_income' if is_biz else 'personal_income'] += amt
+                    elif r['kind'] == 'purchase' and (r['sign'] or 0) < 0:
+                        pk['business_expense' if is_biz else 'personal_expense'] += amt
                 prev_kpis = {**{k: _fmt(v) for k, v in pk.items()}, 'month': pm}
+                prev_pnl = {**_compute_pnl(prev_rows, project_roles), 'month': pm}
 
         # Trend series: latest 6 months for '6m' view, else latest 12 months (chronological asc)
         trend_limit = 6 if (period or '6m').strip() == '6m' else 12
@@ -264,22 +359,34 @@ def overview_data(period: str = '6m') -> dict:
             'month': m, 'personal_income': Decimal(0), 'personal_expense': Decimal(0),
             'business_income': Decimal(0), 'business_expense': Decimal(0),
         } for m in trend_months}
+        monthly_rows: dict[str, list] = collections.defaultdict(list)
         if trend_months:
             ph = ','.join('?' * len(trend_months))
             for r in db.execute(
-                f"""SELECT substr(occurred,1,7) AS ym, book, kind, sign, amount, interest
+                f"""SELECT substr(occurred,1,7) AS ym, book, project, kind, sign, amount, refunded, interest
                     FROM events WHERE refunded=0 AND substr(occurred,1,7) IN ({ph})""",
                 tuple(trend_months),
             ):
                 m = monthly_map.get(r['ym'])
                 if not m:
                     continue
+                monthly_rows[r['ym']].append(r)
                 amt = _dec(r['amount']) - _dec(r['interest'])
                 is_biz = (r['book'] or '').startswith('business')
                 if r['kind'] == 'income' and (r['sign'] or 0) > 0:
                     m['business_income' if is_biz else 'personal_income'] += amt
                 elif r['kind'] == 'purchase' and (r['sign'] or 0) < 0:
                     m['business_expense' if is_biz else 'personal_expense'] += amt
+        monthly_out = []
+        for m in trend_months:
+            mp = _compute_pnl(monthly_rows[m], project_roles)
+            monthly_out.append({
+                **{k: (v if k == 'month' else _fmt(v)) for k, v in monthly_map[m].items()},
+                'core_revenue': mp['core_revenue'],
+                'total_cost': mp['total_cost'],
+                'operating_profit': mp['operating_profit'],
+                'personal_net_spend': mp['personal_net_spend'],
+            })
     finally:
         db.close()
 
@@ -324,12 +431,40 @@ def overview_data(period: str = '6m') -> dict:
             'count': len(login_issues),
             'tab': 'invest',
         })
+    business_projects = []
+    for bk, d in biz_proj.items():
+        role = project_roles.get(bk, 'operating')
+        rev = d['income'] + d['p2p_in'] + d['refund']
+        cost = d['purchase_out'] + d['p2p_out'] + d['fee']
+        net = rev - cost
+        margin = round(float(net / rev * 100), 1) if role == 'operating' and rev > 0 else None
+        business_projects.append({
+            'project': bk,
+            'label': project_labels.get(bk, bk),
+            'role': role,
+            'income': _fmt(d['income']),
+            'purchase_out': _fmt(d['purchase_out']),
+            'p2p_in': _fmt(d['p2p_in']),
+            'p2p_out': _fmt(d['p2p_out']),
+            'fee': _fmt(d['fee']),
+            'refund': _fmt(d['refund']),
+            'internal_out': _fmt(d['internal_out']),
+            'revenue': _fmt(rev),
+            'cost': _fmt(cost),
+            'net': _fmt(net),
+            'margin_pct': margin,
+            '_sort': (_ROLE_ORDER.get(role, 0), -float(max(rev, cost))),
+        })
+    business_projects.sort(key=lambda x: x.pop('_sort'))
     return {
         'selected': period,
         'months': months,
         'kpis': {**{k: _fmt(v) for k, v in kpi.items()}, 'unclassified_count': unclassified_n},
         'prev_kpis': prev_kpis,
-        'monthly': [{k: (v if k == 'month' else _fmt(v)) for k, v in monthly_map[m].items()} for m in trend_months],
+        'pnl': pnl,
+        'prev_pnl': prev_pnl,
+        'project_labels': project_labels,
+        'monthly': monthly_out,
         'daily': [
             {'day': dk, **{k: _fmt(v) for k, v in daily_map[dk].items()}}
             for dk in sorted(daily_map)
@@ -339,19 +474,7 @@ def overview_data(period: str = '6m') -> dict:
             {'category': k, 'amount': _fmt(v[0]), 'count': v[1]}
             for k, v in sorted(cat_totals.items(), key=lambda kv: kv[1][0], reverse=True)
         ],
-        'business_projects': [
-            {
-                'project': bk,
-                'income': _fmt(d['income']),
-                'purchase_out': _fmt(d['purchase_out']),
-                'p2p_in': _fmt(d['p2p_in']),
-                'p2p_out': _fmt(d['p2p_out']),
-                'fee': _fmt(d['fee']),
-                'refund': _fmt(d['refund']),
-                'internal_out': _fmt(d['internal_out']),
-            }
-            for bk, d in sorted(biz_proj.items(), key=lambda kv: (kv[1]['income'] + kv[1]['purchase_out'] + kv[1]['p2p_out']), reverse=True)
-        ],
+        'business_projects': business_projects,
         'top_merchants': [
             {'counterparty': k, 'amount': _fmt(v[0]), 'count': v[1]}
             for k, v in sorted(merchants.items(), key=lambda kv: kv[1][0], reverse=True)[:12]

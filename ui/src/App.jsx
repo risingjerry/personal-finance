@@ -133,6 +133,23 @@ const moneyOrDash = (value, className = "") => {
   return <span className={className}>{money(num)}</span>;
 };
 
+const signedMoney = (value) => {
+  const num = Number(value || 0);
+  if (!Number.isFinite(num)) return "¥0.00";
+  if (Math.abs(num) < 0.005) return "¥0.00";
+  const sign = num > 0 ? "+" : "-";
+  return `${sign}¥${Math.abs(num).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+};
+
+const signedMoneyOrDash = (value, semantic = false) => {
+  const num = Number(value || 0);
+  if (!Number.isFinite(num) || Math.abs(num) < 0.005) {
+    return <span className="zero-dash">—</span>;
+  }
+  const cls = semantic ? (num > 0 ? "pos-text" : "neg-text") : "";
+  return <span className={cls}>{signedMoney(num)}</span>;
+};
+
 const moneyShort = (value) => {
   const num = Number(value || 0);
   if (Math.abs(num) >= 10000) return `${(num / 10000).toFixed(1)}w`;
@@ -149,14 +166,28 @@ const usdFmt = (value, signed = false) => {
 const momDelta = (curr, prev, goodWhenUp = true) => {
   const c = Number(curr || 0);
   const p = Number(prev || 0);
-  if (!Number.isFinite(c) || !Number.isFinite(p) || p <= 0) return null;
-  const pct = ((c - p) / p) * 100;
-  const up = pct >= 0;
-  const tone = Math.abs(pct) < 0.05 ? "neutral" : up === goodWhenUp ? "up" : "down";
-  return { up, tone, label: `${up ? "+" : ""}${pct.toFixed(1)}%` };
+  if (!Number.isFinite(c) || !Number.isFinite(p)) return null;
+  if (p > 0) {
+    const pct = ((c - p) / p) * 100;
+    const up = pct >= 0;
+    const tone = Math.abs(pct) < 0.05 ? "neutral" : up === goodWhenUp ? "up" : "down";
+    return { up, tone, label: `${up ? "+" : ""}${pct.toFixed(1)}%` };
+  }
+  const diff = c - p;
+  if (Math.abs(diff) < 0.01) return null;
+  const up = diff >= 0;
+  const tone = up === goodWhenUp ? "up" : "down";
+  const short = Math.abs(diff) >= 10000 ? `${(Math.abs(diff) / 10000).toFixed(1)}w` : Math.round(Math.abs(diff)).toLocaleString("zh-CN");
+  return { up, tone, label: `较上月 ${up ? "+" : "-"}¥${short}` };
+};
+
+const ROLE_LABELS = {
+  sourcing_pool: "备货池",
+  pass_through: "过手代办",
 };
 
 const periodLabel = (period) => {
+  if (period === "latest") return "本月";
   if (period === "6m") return "近 6 个月";
   if (period === "12m") return "近 12 个月";
   if (period === "all") return "全部历史";
@@ -169,29 +200,38 @@ async function fetchJson(url) {
   return res.json();
 }
 
-function ProjectLabel({ project }) {
+function ProjectLabel({ project, label = "", role = "operating" }) {
   const raw = String(project || "");
-  const slash = raw.indexOf("/");
-  if (slash === -1) {
-    return (
-      <span className="proj-label">
-        <i className="proj-dot" />
-        <span className="proj-name">{raw}</span>
-      </span>
-    );
-  }
+  const display = label || raw;
+  const showCode = display !== raw && raw;
+  const roleText = ROLE_LABELS[role];
+  const dotClass =
+    role === "sourcing_pool"
+      ? "proj-dot proj-dot--pool"
+      : role === "pass_through"
+        ? "proj-dot proj-dot--pass"
+        : "proj-dot";
   return (
     <span className="proj-label">
-      <i className="proj-dot" />
-      <span>
-        <span className="proj-prefix">{raw.slice(0, slash + 1)}</span>
-        <span className="proj-name">{raw.slice(slash + 1)}</span>
+      <i className={dotClass} />
+      <span className="proj-stack">
+        <span className="proj-top">
+          <span className="proj-name">{display}</span>
+          {roleText ? <span className={`role-tag role-tag--${role}`}>{roleText}</span> : null}
+        </span>
+        {showCode ? <span className="proj-code">{raw}</span> : null}
       </span>
     </span>
   );
 }
 
-function MetricCard({ label, value, sub, help, delta = null }) {
+function MetricCard({ label, value, sub, help, delta = null, valueTone = "" }) {
+  const valClass =
+    valueTone === "pos"
+      ? "metric-card__value metric-card__value--pos"
+      : valueTone === "neg"
+        ? "metric-card__value metric-card__value--neg"
+        : "metric-card__value";
   return (
     <Card className="metric-card">
       <CardHeader className="metric-card__header">
@@ -214,8 +254,108 @@ function MetricCard({ label, value, sub, help, delta = null }) {
         ) : null}
       </CardHeader>
       <CardContent>
-        <p className="metric-card__value">{value}</p>
+        <p className={valClass}>{value}</p>
         {sub ? <div className="metric-card__sub">{sub}</div> : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+function PnlWaterfallStrip({ pnl, businessOnly = false }) {
+  if (!pnl) return null;
+  const sourcing = Number(pnl.sourcing_cost || 0);
+  const ptIn = Number(pnl.pass_through_in || 0);
+  const ptNet = Number(pnl.pass_through_net || 0);
+  const opProfit = Number(pnl.operating_profit || 0);
+  const bizNet = Number(pnl.business_net_cash || 0);
+  const persInc = Number(pnl.personal_income || 0);
+  const finalSav = Number(pnl.final_net_savings || 0);
+  const reimb = Number(pnl.reimburse_pending || 0);
+
+  return (
+    <Card className="surface-card pnl-strip-card">
+      <CardContent className="pnl-strip">
+        <div className="pnl-flow">
+          <div className="pnl-step">
+            <span className="pnl-step__label">主业实收</span>
+            <strong className="pnl-step__val">{money(pnl.core_revenue)}</strong>
+          </div>
+          <span className="pnl-op" aria-hidden="true">−</span>
+          <div className="pnl-step">
+            <span className="pnl-step__label">直付成本</span>
+            <strong className="pnl-step__val">{money(pnl.direct_cost)}</strong>
+          </div>
+          {sourcing > 0.005 ? (
+            <>
+              <span className="pnl-op" aria-hidden="true">−</span>
+              <div className="pnl-step">
+                <span className="pnl-step__label">备货/买U</span>
+                <strong className="pnl-step__val">{money(sourcing)}</strong>
+              </div>
+            </>
+          ) : null}
+          <span className="pnl-op" aria-hidden="true">=</span>
+          <div className="pnl-step pnl-step--highlight">
+            <span className="pnl-step__label">
+              主业净赚{pnl.margin_pct !== null && pnl.margin_pct !== undefined ? ` (${pnl.margin_pct}%)` : ""}
+            </span>
+            <strong className={`pnl-step__val ${opProfit >= 0 ? "pos-text" : "neg-text"}`}>
+              {signedMoney(opProfit)}
+            </strong>
+          </div>
+          {ptIn > 0.005 ? (
+            <>
+              <span className="pnl-op" aria-hidden="true">{ptNet >= 0 ? "+" : "−"}</span>
+              <div className="pnl-step">
+                <span className="pnl-step__label">过手净差</span>
+                <strong className="pnl-step__val">{money(Math.abs(ptNet))}</strong>
+              </div>
+            </>
+          ) : null}
+          {businessOnly ? (
+            ptIn > 0.005 ? (
+              <>
+                <span className="pnl-op" aria-hidden="true">=</span>
+                <div className="pnl-step pnl-step--highlight">
+                  <span className="pnl-step__label">商业现金净额</span>
+                  <strong className={`pnl-step__val ${bizNet >= 0 ? "pos-text" : "neg-text"}`}>
+                    {signedMoney(bizNet)}
+                  </strong>
+                </div>
+              </>
+            ) : null
+          ) : (
+            <>
+              {persInc > 0.005 ? (
+                <>
+                  <span className="pnl-op" aria-hidden="true">+</span>
+                  <div className="pnl-step">
+                    <span className="pnl-step__label">个人收入</span>
+                    <strong className="pnl-step__val">{money(persInc)}</strong>
+                  </div>
+                </>
+              ) : null}
+              <span className="pnl-op" aria-hidden="true">−</span>
+              <div className="pnl-step">
+                <span className="pnl-step__label">个人净消费</span>
+                <strong className="pnl-step__val">{money(pnl.personal_net_spend)}</strong>
+              </div>
+              <span className="pnl-op" aria-hidden="true">=</span>
+              <div className="pnl-step pnl-step--highlight">
+                <span className="pnl-step__label">最终净结余</span>
+                <strong className={`pnl-step__val ${finalSav >= 0 ? "pos-text" : "neg-text"}`}>
+                  {signedMoney(finalSav)}
+                </strong>
+              </div>
+            </>
+          )}
+        </div>
+        {sourcing > 0.005 || reimb > 0.005 ? (
+          <div className="pnl-note">
+            {sourcing > 0.005 ? <span>注：备货/买 U 按全额现金流出计入成本，交易所或上游账户里剩余未花完的余额属于额外库存资产。</span> : null}
+            {!businessOnly && reimb > 0.005 ? <span>待报销垫付 {money(reimb)} 未计入个人净消费。</span> : null}
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   );
@@ -287,27 +427,47 @@ function AppSidebar({ activeNav, onNavigate, storage, healthOk, issueCount }) {
 function TrendChart({ overview, mode, onModeChange }) {
   const isSingleMonth = /^\d{4}-\d{2}$/.test(overview?.selected || "");
   const isSixMonth = overview?.selected === "6m";
-  const rawSeries = isSingleMonth ? overview?.daily || [] : overview?.monthly || [];
+  const isBiz = mode === "business";
+  const useDaily = !isBiz && isSingleMonth;
+  const rawSeries = useDaily ? overview?.daily || [] : overview?.monthly || [];
+
   const data = useMemo(
     () =>
-      rawSeries.map((pt) => ({
-        label: isSingleMonth ? pt.day : pt.month.slice(2),
-        income: Number(mode === "business" ? pt.business_income : pt.personal_income),
-        expense: Number(mode === "business" ? pt.business_expense : pt.personal_expense),
-      })),
-    [rawSeries, isSingleMonth, mode],
+      rawSeries.map((pt) =>
+        isBiz
+          ? {
+              label: pt.month.slice(2),
+              revenue: Number(pt.core_revenue ?? pt.business_income ?? 0),
+              cost: Number(pt.total_cost ?? pt.business_expense ?? 0),
+              profit: Number(pt.operating_profit ?? 0),
+            }
+          : {
+              label: useDaily ? pt.day : pt.month.slice(2),
+              income: Number(pt.personal_income ?? 0),
+              expense: Number(useDaily ? pt.personal_expense ?? 0 : pt.personal_net_spend ?? pt.personal_expense ?? 0),
+            },
+      ),
+    [rawSeries, isBiz, useDaily],
   );
 
-  const chartConfig = {
-    income: { label: mode === "business" ? "生意收入" : "个人收入", color: "var(--brand-bar)" },
-    expense: { label: mode === "business" ? "生意采购/支出" : "个人消费支出", color: "var(--brand)" },
-  };
+  const chartConfig = isBiz
+    ? {
+        revenue: { label: "主业实收", color: "var(--brand-bar)" },
+        cost: { label: "真实总成本", color: "var(--cost-bar)" },
+        profit: { label: "主业净赚", color: "var(--positive)" },
+      }
+    : {
+        income: { label: "个人收入", color: "var(--brand-bar)" },
+        expense: { label: useDaily ? "个人消费" : "个人净消费", color: "var(--brand)" },
+      };
 
-  const chartTitle = isSingleMonth
-    ? `${overview.selected} 每日收支趋势`
-    : isSixMonth
-      ? "近 6 个月收支趋势"
-      : "近 12 个月收支趋势";
+  const chartTitle = isBiz
+    ? `月度生意盈亏趋势（近 ${rawSeries.length} 个月）`
+    : useDaily
+      ? `${overview.selected} 每日个人消费`
+      : isSixMonth
+        ? "近 6 个月个人收支"
+        : "近 12 个月个人收支";
 
   return (
     <Card className="surface-card">
@@ -315,16 +475,16 @@ function TrendChart({ overview, mode, onModeChange }) {
         <div>
           <CardTitle>{chartTitle}</CardTitle>
           <CardDescription>
-            {mode === "business" ? "商业账本：不含内部自转与买 U 预付" : "个人账本：不含已退款事件"}
+            {isBiz ? "已剔除过手代办与自转；真实总成本含备货/买 U 流出" : "不含已退款事件与待报销垫付"}
           </CardDescription>
         </div>
         <CardAction>
           <div className="seg-group" role="tablist" aria-label="趋势维度">
-            <button type="button" className={`seg-btn ${mode === "business" ? "active" : ""}`} onClick={() => onModeChange("business")}>
-              生意收支
+            <button type="button" className={`seg-btn ${isBiz ? "active" : ""}`} onClick={() => onModeChange("business")}>
+              生意盈亏
             </button>
-            <button type="button" className={`seg-btn ${mode === "personal" ? "active" : ""}`} onClick={() => onModeChange("personal")}>
-              个人收支
+            <button type="button" className={`seg-btn ${!isBiz ? "active" : ""}`} onClick={() => onModeChange("personal")}>
+              个人消费
             </button>
           </div>
         </CardAction>
@@ -346,27 +506,55 @@ function TrendChart({ overview, mode, onModeChange }) {
                       formatter={(val, name) => (
                         <div className="tooltip-row">
                           <span>{chartConfig[name]?.label ?? name}</span>
-                          <strong>{money(val)}</strong>
+                          <strong>{name === "profit" ? signedMoney(val) : money(val)}</strong>
                         </div>
                       )}
                     />
                   }
                 />
-                <Bar dataKey="income" fill="var(--brand-bar)" radius={[4, 4, 0, 0]} maxBarSize={36} animationDuration={320} />
-                <Line
-                  dataKey="expense"
-                  type="monotone"
-                  stroke="var(--brand)"
-                  strokeWidth={2}
-                  dot={{ r: 3, fill: "var(--brand)", strokeWidth: 0 }}
-                  activeDot={{ r: 5, fill: "var(--brand)", stroke: "var(--card)", strokeWidth: 2 }}
-                  animationDuration={320}
-                />
+                {isBiz ? (
+                  <>
+                    <Bar dataKey="revenue" fill="var(--brand-bar)" radius={[4, 4, 0, 0]} maxBarSize={24} animationDuration={320} />
+                    <Bar dataKey="cost" fill="var(--cost-bar)" radius={[4, 4, 0, 0]} maxBarSize={24} animationDuration={320} />
+                    <Line
+                      dataKey="profit"
+                      type="monotone"
+                      stroke="var(--positive)"
+                      strokeWidth={2.2}
+                      dot={{ r: 3.5, fill: "var(--positive)", strokeWidth: 0 }}
+                      activeDot={{ r: 5.5, fill: "var(--positive)", stroke: "var(--card)", strokeWidth: 2 }}
+                      animationDuration={320}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <Bar dataKey="income" fill="var(--brand-bar)" radius={[4, 4, 0, 0]} maxBarSize={32} animationDuration={320} />
+                    <Line
+                      dataKey="expense"
+                      type="monotone"
+                      stroke="var(--brand)"
+                      strokeWidth={2}
+                      dot={{ r: 3, fill: "var(--brand)", strokeWidth: 0 }}
+                      activeDot={{ r: 5, fill: "var(--brand)", stroke: "var(--card)", strokeWidth: 2 }}
+                      animationDuration={320}
+                    />
+                  </>
+                )}
               </ComposedChart>
             </ChartContainer>
             <div className="chart-legend">
-              <span><i className="legend-swatch legend-swatch--bar" />{chartConfig.income.label}</span>
-              <span><i className="legend-swatch legend-swatch--line" />{chartConfig.expense.label}</span>
+              {isBiz ? (
+                <>
+                  <span><i className="legend-swatch legend-swatch--bar" />主业实收</span>
+                  <span><i className="legend-swatch legend-swatch--cost" />真实总成本</span>
+                  <span><i className="legend-swatch legend-swatch--profit" />主业净赚</span>
+                </>
+              ) : (
+                <>
+                  <span><i className="legend-swatch legend-swatch--bar" />{chartConfig.income.label}</span>
+                  <span><i className="legend-swatch legend-swatch--line" />{chartConfig.expense.label}</span>
+                </>
+              )}
             </div>
           </>
         )}
@@ -495,8 +683,25 @@ function TopMerchantsTable({ merchants, limit = 10, onPickMerchant }) {
   );
 }
 
-function BusinessProjectsTable({ projects, selectedProject, onSelectProject }) {
-  const totals = (projects || []).reduce(
+function BusinessProjectsTable({ projects, selectedProject, onSelectProject, projectLabels = {} }) {
+  const [rawView, setRawView] = useState(false);
+
+  const list = projects || [];
+  const operating = list.filter((p) => (p.role || "operating") === "operating");
+  const sourcing = list.filter((p) => p.role === "sourcing_pool");
+  const passThrough = list.filter((p) => p.role === "pass_through");
+
+  const opTotals = operating.reduce(
+    (acc, p) => ({
+      rev: acc.rev + Number(p.revenue ?? Number(p.income || 0) + Number(p.p2p_in || 0) + Number(p.refund || 0)),
+      cost: acc.cost + Number(p.cost ?? Number(p.purchase_out || 0) + Number(p.p2p_out || 0) + Number(p.fee || 0)),
+    }),
+    { rev: 0, cost: 0 },
+  );
+  const opNet = opTotals.rev - opTotals.cost;
+  const opMargin = opTotals.rev > 0 ? ((opNet / opTotals.rev) * 100).toFixed(1) : null;
+
+  const rawTotals = list.reduce(
     (acc, p) => ({
       income: acc.income + Number(p.income || 0),
       purchase_out: acc.purchase_out + Number(p.purchase_out || 0),
@@ -509,23 +714,63 @@ function BusinessProjectsTable({ projects, selectedProject, onSelectProject }) {
     { income: 0, purchase_out: 0, p2p_in: 0, p2p_out: 0, refund: 0, fee: 0, internal_out: 0 },
   );
 
+  const renderPnlRow = (p) => {
+    const rev = Number(p.revenue ?? Number(p.income || 0) + Number(p.p2p_in || 0) + Number(p.refund || 0));
+    const cost = Number(p.cost ?? Number(p.purchase_out || 0) + Number(p.p2p_out || 0) + Number(p.fee || 0));
+    const net = Number(p.net ?? rev - cost);
+    const role = p.role || "operating";
+    const lbl = p.label || projectLabels[p.project] || p.project;
+    return (
+      <TableRow
+        key={p.project}
+        className="row-click"
+        data-state={selectedProject === p.project ? "selected" : undefined}
+        onClick={() => onSelectProject(p.project)}
+      >
+        <TableCell>
+          <ProjectLabel project={p.project} label={lbl} role={role} />
+        </TableCell>
+        <TableCell className="numeric">{moneyOrDash(rev)}</TableCell>
+        <TableCell className="numeric">{moneyOrDash(cost)}</TableCell>
+        <TableCell className="numeric">{signedMoneyOrDash(net, role === "operating")}</TableCell>
+        <TableCell className="numeric muted-text">
+          {role === "sourcing_pool"
+            ? "进货资金池"
+            : role === "pass_through"
+              ? "过手不计营收"
+              : p.margin_pct !== null && p.margin_pct !== undefined
+                ? `${p.margin_pct}%`
+                : <span className="zero-dash">—</span>}
+        </TableCell>
+      </TableRow>
+    );
+  };
+
   return (
     <Card className="surface-card">
       <CardHeader className="section-header">
         <div>
-          <CardTitle>商业项目现金流拆分</CardTitle>
-          <CardDescription>买 U 属于预付资产置换，内部自转不计费；点击行筛选项目流水</CardDescription>
+          <CardTitle>各项目赚了多少（盈亏拆分）</CardTitle>
+          <CardDescription>默认按「实收 − 真实成本 = 净赚」展示；点击任意行下钻项目流水</CardDescription>
         </div>
-        {selectedProject ? (
-          <CardAction>
-            <Button variant="ghost" size="sm" onClick={() => onSelectProject("")}>清除项目筛选</Button>
-          </CardAction>
-        ) : null}
+        <CardAction className="proj-actions">
+          {selectedProject ? (
+            <Button variant="ghost" size="sm" onClick={() => onSelectProject("")}>清除筛选</Button>
+          ) : null}
+          <Button
+            variant="outline"
+            size="sm"
+            className="pnl-view-toggle"
+            onClick={() => setRawView((v) => !v)}
+          >
+            {rawView ? "回到盈亏视图" : "原始分项"}
+          </Button>
+        </CardAction>
       </CardHeader>
       <CardContent className="table-card__content">
-        {!projects || projects.length === 0 ? (
+        {list.length === 0 ? (
           <div className="empty-state">当前周期暂无商业项目流水</div>
-        ) : (
+        ) : rawView ? (
           <Table>
             <TableHeader>
               <TableRow>
@@ -533,21 +778,21 @@ function BusinessProjectsTable({ projects, selectedProject, onSelectProject }) {
                 <TableHead className="numeric">营业收入</TableHead>
                 <TableHead className="numeric">采购/开票</TableHead>
                 <TableHead className="numeric">转账收</TableHead>
-                <TableHead className="numeric">买U/转出</TableHead>
+                <TableHead className="numeric">备货/转出</TableHead>
                 <TableHead className="numeric">退款回流</TableHead>
                 <TableHead className="numeric">手续费</TableHead>
                 <TableHead className="numeric">自转出</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {projects.map((p) => (
+              {list.map((p) => (
                 <TableRow
                   key={p.project}
                   className="row-click"
                   data-state={selectedProject === p.project ? "selected" : undefined}
                   onClick={() => onSelectProject(p.project)}
                 >
-                  <TableCell><ProjectLabel project={p.project} /></TableCell>
+                  <TableCell><ProjectLabel project={p.project} label={p.label || projectLabels[p.project]} role={p.role} /></TableCell>
                   <TableCell className="numeric">{moneyOrDash(p.income, "pos-text")}</TableCell>
                   <TableCell className="numeric">{moneyOrDash(p.purchase_out)}</TableCell>
                   <TableCell className="numeric">{moneyOrDash(p.p2p_in)}</TableCell>
@@ -561,15 +806,60 @@ function BusinessProjectsTable({ projects, selectedProject, onSelectProject }) {
             <TableFooter>
               <TableRow>
                 <TableCell>合计</TableCell>
-                <TableCell className="numeric">{moneyOrDash(totals.income, "pos-text")}</TableCell>
-                <TableCell className="numeric">{moneyOrDash(totals.purchase_out)}</TableCell>
-                <TableCell className="numeric">{moneyOrDash(totals.p2p_in)}</TableCell>
-                <TableCell className="numeric">{moneyOrDash(totals.p2p_out)}</TableCell>
-                <TableCell className="numeric">{moneyOrDash(totals.refund)}</TableCell>
-                <TableCell className="numeric">{moneyOrDash(totals.fee)}</TableCell>
-                <TableCell className="numeric">{moneyOrDash(totals.internal_out)}</TableCell>
+                <TableCell className="numeric">{moneyOrDash(rawTotals.income, "pos-text")}</TableCell>
+                <TableCell className="numeric">{moneyOrDash(rawTotals.purchase_out)}</TableCell>
+                <TableCell className="numeric">{moneyOrDash(rawTotals.p2p_in)}</TableCell>
+                <TableCell className="numeric">{moneyOrDash(rawTotals.p2p_out)}</TableCell>
+                <TableCell className="numeric">{moneyOrDash(rawTotals.refund)}</TableCell>
+                <TableCell className="numeric">{moneyOrDash(rawTotals.fee)}</TableCell>
+                <TableCell className="numeric">{moneyOrDash(rawTotals.internal_out)}</TableCell>
               </TableRow>
             </TableFooter>
+          </Table>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>项目</TableHead>
+                <TableHead className="numeric">实收</TableHead>
+                <TableHead className="numeric">真实成本</TableHead>
+                <TableHead className="numeric">净赚</TableHead>
+                <TableHead className="numeric">利润率 / 性质</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {operating.length > 0 ? (
+                <>
+                  <TableRow className="proj-group-row">
+                    <TableCell colSpan={5}>主营业务</TableCell>
+                  </TableRow>
+                  {operating.map(renderPnlRow)}
+                  <TableRow className="proj-subtotal-row">
+                    <TableCell>主营小计（不含备货池与过手）</TableCell>
+                    <TableCell className="numeric">{money(opTotals.rev)}</TableCell>
+                    <TableCell className="numeric">{money(opTotals.cost)}</TableCell>
+                    <TableCell className="numeric">{signedMoneyOrDash(opNet, true)}</TableCell>
+                    <TableCell className="numeric">{opMargin !== null ? `${opMargin}%` : "—"}</TableCell>
+                  </TableRow>
+                </>
+              ) : null}
+              {sourcing.length > 0 ? (
+                <>
+                  <TableRow className="proj-group-row">
+                    <TableCell colSpan={5}>备货资金池（已计入总成本）</TableCell>
+                  </TableRow>
+                  {sourcing.map(renderPnlRow)}
+                </>
+              ) : null}
+              {passThrough.length > 0 ? (
+                <>
+                  <TableRow className="proj-group-row">
+                    <TableCell colSpan={5}>过手代办项（不计入主业营收）</TableCell>
+                  </TableRow>
+                  {passThrough.map(renderPnlRow)}
+                </>
+              ) : null}
+            </TableBody>
           </Table>
         )}
       </CardContent>
@@ -958,7 +1248,7 @@ function ExchangeCard({ name, data }) {
 
 export function App() {
   const [nav, setNav] = useState("overview");
-  const [period, setPeriod] = useState("6m");
+  const [period, setPeriod] = useState("latest");
   const [trendMode, setTrendMode] = useState("business");
   const [overview, setOverview] = useState(null);
   const [investData, setInvestData] = useState(null);
@@ -1033,11 +1323,21 @@ export function App() {
 
   const k = overview?.kpis || {};
   const pk = overview?.prev_kpis || null;
+  const pnl = overview?.pnl || {};
+  const pp = overview?.prev_pnl || null;
+  const latestMonth = overview?.months?.[0] || "";
+  const effectivePeriod = overview?.selected || period;
+  const projectLabels = overview?.project_labels || {};
   const pageTitle = NAV_ITEMS.find((i) => i.key === nav)?.label || "财务总览";
   const storage = healthData?.storage || overview?.health_summary?.storage;
   const healthOk = healthData ? healthData.ok : overview?.health_summary?.ok;
   const issueCount = healthData ? healthData.issues?.length || 0 : overview?.health_summary?.issues || 0;
   const isBusy = loading || metaLoading;
+  const opProfitNum = Number(pnl.operating_profit || 0);
+  const finalSavNum = Number(pnl.final_net_savings || 0);
+  const ptInNum = Number(pnl.pass_through_in || 0);
+  const sourcingNum = Number(pnl.sourcing_cost || 0);
+  const reimbNum = Number(pnl.reimburse_pending || 0);
 
   const personalBarData = useMemo(() => {
     const list = overview?.personal_categories || [];
@@ -1068,13 +1368,20 @@ export function App() {
               <SidebarTrigger className="mobile-trigger" />
               <div>
                 <h1>{pageTitle}</h1>
-                <p>{periodLabel(period)} · 北京时间口径 · 本地只读直连</p>
+                <p>{periodLabel(effectivePeriod)} · 北京时间口径 · 本地只读直连</p>
               </div>
             </div>
             <div className="header-actions">
               <div className="seg-group" aria-label="快捷周期">
+                <button
+                  type="button"
+                  className={`seg-btn ${period === "latest" || (latestMonth && effectivePeriod === latestMonth) ? "active" : ""}`}
+                  onClick={() => setPeriod("latest")}
+                >
+                  本月
+                </button>
                 {[["6m", "近6月"], ["12m", "近12月"], ["all", "全部"]].map(([val, lbl]) => (
-                  <button key={val} type="button" className={`seg-btn ${period === val ? "active" : ""}`} onClick={() => setPeriod(val)}>
+                  <button key={val} type="button" className={`seg-btn ${effectivePeriod === val ? "active" : ""}`} onClick={() => setPeriod(val)}>
                     {lbl}
                   </button>
                 ))}
@@ -1082,7 +1389,7 @@ export function App() {
               <select
                 className="period-select"
                 aria-label="选择月份"
-                value={/^\d{4}-\d{2}$/.test(period) ? period : ""}
+                value={/^\d{4}-\d{2}$/.test(effectivePeriod) ? effectivePeriod : ""}
                 onChange={(e) => { if (e.target.value) setPeriod(e.target.value); }}
               >
                 <option value="">按月查看</option>
@@ -1114,34 +1421,37 @@ export function App() {
               <div className="view-enter" key="overview">
                 <section className="metrics-grid">
                   <MetricCard
-                    label="个人消费支出"
-                    value={money(k.personal_expense)}
-                    sub={`退款 ${money(k.personal_refund)} · 费/息 ${money(k.personal_fee)}`}
-                    help="个人账本已确认消费（排除已退还事件，贷款利息拆出计入费/息）"
-                    delta={pk ? momDelta(k.personal_expense, pk.personal_expense, false) : null}
+                    label="生意净赚（主业净利润）"
+                    value={signedMoney(pnl.operating_profit)}
+                    valueTone={opProfitNum > 0.005 ? "pos" : opProfitNum < -0.005 ? "neg" : ""}
+                    sub={`${pnl.margin_pct !== null && pnl.margin_pct !== undefined ? `净利率 ${pnl.margin_pct}%` : "净利率 —"}${ptInNum > 0.005 ? ` · 含过手净差 ${signedMoney(pnl.business_net_cash)}` : ""}`}
+                    help="主业实收减去直付成本与备货/买 U 资金池净流出；不含过手代办项与本人自转"
+                    delta={pp ? momDelta(pnl.operating_profit, pp.operating_profit, true) : null}
                   />
                   <MetricCard
-                    label="个人收入"
-                    value={money(k.personal_income)}
-                    sub={`转账进 ${money(k.personal_p2p_in)} · 出 ${money(k.personal_p2p_out)}`}
-                    help="个人账本收入，不含亲友转账与内部划转"
-                    delta={pk ? momDelta(k.personal_income, pk.personal_income, true) : null}
+                    label="生意实收（主业营收）"
+                    value={money(pnl.core_revenue)}
+                    sub={ptInNum > 0.005 ? `已剔除过手代办 ${money(pnl.pass_through_in)}` : "全部主营业务现金实收"}
+                    help="所有主营业务项目收款、商业转账收款与退款回流，已剔除过手代办项"
+                    delta={pp ? momDelta(pnl.core_revenue, pp.core_revenue, true) : null}
                   />
                   <MetricCard
-                    label="生意营业收入"
-                    value={money(k.business_income)}
-                    sub={`商业转账收 ${money(k.business_p2p_in)} · 退款回流 ${money(k.business_refund)}`}
-                    help="所有 business/* 项目现金收款汇总（不含内部自转）"
-                    delta={pk ? momDelta(k.business_income, pk.business_income, true) : null}
+                    label="生意总成本（进货+运营）"
+                    value={money(pnl.total_cost)}
+                    sub={sourcingNum > 0.005 ? `直付 ${money(pnl.direct_cost)} + 备货/买U ${money(pnl.sourcing_cost)}` : "采购 + 运营 + 手续费"}
+                    help="包含全部人民币直付成本、手续费与备货/买 U 净流出"
+                    delta={pp ? momDelta(pnl.total_cost, pp.total_cost, false) : null}
                   />
                   <MetricCard
-                    label="生意采购/支出"
-                    value={money(k.business_expense)}
-                    sub={`买U/转出 ${money(k.business_p2p_out)} · 自转 ${money(k.business_internal_out)}`}
-                    help="采购与开票支出；买 U 预付置换与本人自转单独展示"
-                    delta={pk ? momDelta(k.business_expense, pk.business_expense, false) : null}
+                    label="最终净结余（落袋）"
+                    value={signedMoney(pnl.final_net_savings)}
+                    valueTone={finalSavNum > 0.005 ? "pos" : finalSavNum < -0.005 ? "neg" : ""}
+                    sub={`个人净消费 ${money(pnl.personal_net_spend)}${reimbNum > 0.005 ? ` · 待报销 ${money(reimbNum)}` : ""}`}
+                    help="商业现金净额 + 个人收入 − 个人净消费（不含待报销垫付）"
+                    delta={pp ? momDelta(pnl.final_net_savings, pp.final_net_savings, true) : null}
                   />
                 </section>
+                <PnlWaterfallStrip pnl={pnl} />
                 <section className="insight-grid">
                   <TrendChart overview={overview} mode={trendMode} onModeChange={setTrendMode} />
                   <ActionPanel actions={overview.actions} onAction={(a) => setNav(a.tab || "invest")} />
@@ -1159,6 +1469,7 @@ export function App() {
                 </section>
                 <BusinessProjectsTable
                   projects={overview.business_projects}
+                  projectLabels={projectLabels}
                   selectedProject=""
                   onSelectProject={(proj) => openLedgerWith({ book: proj })}
                 />
@@ -1168,17 +1479,17 @@ export function App() {
             {overview && nav === "personal" ? (
               <div className="view-enter" key="personal">
                 <section className="metrics-grid">
-                  <MetricCard label="个人消费支出" value={money(k.personal_expense)} delta={pk ? momDelta(k.personal_expense, pk.personal_expense, false) : null} help="排除已退还订单" />
-                  <MetricCard label="个人收入" value={money(k.personal_income)} delta={pk ? momDelta(k.personal_income, pk.personal_income, true) : null} help="仅计算 income 类型入账" />
+                  <MetricCard label="个人净消费" value={money(pnl.personal_net_spend)} sub={`含息费 ${money(k.personal_fee)} · 退款 ${money(k.personal_refund)}`} delta={pp ? momDelta(pnl.personal_net_spend, pp.personal_net_spend, false) : null} help="排除已退还订单与待报销垫付" />
+                  <MetricCard label="个人收入" value={money(pnl.personal_income)} delta={pk ? momDelta(k.personal_income, pk.personal_income, true) : null} help="仅计算 income 类型入账" />
                   <MetricCard label="个人转账进" value={money(k.personal_p2p_in)} sub={`转账出 ${money(k.personal_p2p_out)}`} help="微信/支付宝等 P2P 转账与红包" />
-                  <MetricCard label="退款与费/息" value={money(k.personal_refund)} sub={`手续费及利息 ${money(k.personal_fee)}`} help="已到账退款与拆分出的贷款利息/提现手续费" />
+                  <MetricCard label="待报销垫付" value={money(pnl.reimburse_pending)} sub={`已归类消费 ${money(k.personal_expense)}`} help="标记为待报销的个人垫付项目" />
                 </section>
                 <section className="split-2">
                   <Card className="surface-card">
                     <CardHeader className="section-header">
                       <div>
                         <CardTitle>消费类目分布</CardTitle>
-                        <CardDescription>{periodLabel(period)}个人消费按金额与占比排序</CardDescription>
+                        <CardDescription>{periodLabel(effectivePeriod)}个人消费按金额与占比排序</CardDescription>
                       </div>
                     </CardHeader>
                     <CardContent>
@@ -1216,7 +1527,7 @@ export function App() {
                   />
                 </section>
                 <EventsTableCard
-                  period={period}
+                  period={effectivePeriod}
                   lockedBook="personal"
                   title="个人流水明细"
                   desc="仅展示个人账本记录，点击展开多源证据"
@@ -1228,20 +1539,46 @@ export function App() {
             {overview && nav === "business" ? (
               <div className="view-enter" key="business">
                 <section className="metrics-grid">
-                  <MetricCard label="营业收入" value={money(k.business_income)} delta={pk ? momDelta(k.business_income, pk.business_income, true) : null} help="各商业项目直接收入汇总" />
-                  <MetricCard label="采购与开票" value={money(k.business_expense)} sub={`退款回流 ${money(k.business_refund)}`} delta={pk ? momDelta(k.business_expense, pk.business_expense, false) : null} help="商业采购与代开发票现金支出" />
-                  <MetricCard label="买 U / 商业转出" value={money(k.business_p2p_out)} sub={`商业转账进 ${money(k.business_p2p_in)} · 费 ${money(k.business_fee)}`} help="USDT 购买与 P2P 往来（资产置换非纯费用）" />
-                  <MetricCard label="内部自转划出" value={money(k.business_internal_out)} sub="商业→个人本人账户" help="已通过 owner 规则识别的本人左转右划转" />
+                  <MetricCard
+                    label="主业实收"
+                    value={money(pnl.core_revenue)}
+                    sub={ptInNum > 0.005 ? `已剔除过手代办 ${money(pnl.pass_through_in)}` : "主营业务收款合计"}
+                    delta={pp ? momDelta(pnl.core_revenue, pp.core_revenue, true) : null}
+                    help="各主营业务项目实收汇总（含商业收款、转账收与退款）"
+                  />
+                  <MetricCard
+                    label="真实总成本"
+                    value={money(pnl.total_cost)}
+                    sub={`直付 ${money(pnl.direct_cost)}${sourcingNum > 0.005 ? ` + 备货 ${money(pnl.sourcing_cost)}` : ""}`}
+                    delta={pp ? momDelta(pnl.total_cost, pp.total_cost, false) : null}
+                    help="直付采购、运营费用、手续费及备货/买 U 资金池净流出"
+                  />
+                  <MetricCard
+                    label="主业净赚"
+                    value={signedMoney(pnl.operating_profit)}
+                    valueTone={opProfitNum > 0.005 ? "pos" : opProfitNum < -0.005 ? "neg" : ""}
+                    sub={pnl.margin_pct !== null && pnl.margin_pct !== undefined ? `主业净利率 ${pnl.margin_pct}%` : "净利率 —"}
+                    delta={pp ? momDelta(pnl.operating_profit, pp.operating_profit, true) : null}
+                    help="主业实收减去真实总成本"
+                  />
+                  <MetricCard
+                    label="过手净差与自转"
+                    value={signedMoney(pnl.pass_through_net)}
+                    sub={`提现自转 ${money(k.business_internal_out)}`}
+                    help="代办/过手项目净差额（单独列示不扭曲主业营收）与本人账户间划转"
+                  />
                 </section>
+                <PnlWaterfallStrip pnl={pnl} businessOnly />
                 <BusinessProjectsTable
                   projects={overview.business_projects}
+                  projectLabels={projectLabels}
                   selectedProject={bizSelectedProject}
                   onSelectProject={(proj) => setBizSelectedProject((cur) => (cur === proj ? "" : proj))}
                 />
                 <EventsTableCard
-                  period={period}
+                  period={effectivePeriod}
                   lockedBook={bizSelectedProject || "business"}
-                  title={bizSelectedProject ? `${bizSelectedProject} 流水` : "商业账本全部流水"}
+                  title={bizSelectedProject ? `${projectLabels[bizSelectedProject] || bizSelectedProject} 流水` : "商业账本全部流水"}
                   desc="点击任意行查看原始订单/渠道证据链"
                   onOpenEvent={setSelectedEvent}
                 />
@@ -1251,7 +1588,7 @@ export function App() {
             {nav === "ledger" ? (
               <div className="view-enter" key="ledger">
                 <EventsTableCard
-                  period={period}
+                  period={effectivePeriod}
                   initialFilters={ledgerFilters}
                   title="多源统一流水明细"
                   desc="支持按账本、类型、类目、隐藏手续费与关键词检索；点击任意行在右侧展开证据链"
