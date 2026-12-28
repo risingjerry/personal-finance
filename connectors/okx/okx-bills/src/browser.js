@@ -20,6 +20,27 @@ function defaultPort() {
   return Number.isInteger(n) && n > 0 ? n : DEFAULT_PORT;
 }
 
+function defaultHeadless() {
+  const v = String(process.env.OKX_HEADLESS ?? '').trim().toLowerCase();
+  return v !== '0' && v !== 'false';
+}
+
+function buildChromeArgs({ profile, port, headless = true }) {
+  const args = [
+    `--user-data-dir=${profile}`,
+    `--remote-debugging-port=${port}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--window-size=1440,1000',
+  ];
+  if (headless) {
+    args.push('--headless=new', '--disable-gpu', '--hide-scrollbars', '--mute-audio');
+  } else {
+    args.push('--window-position=60,60');
+  }
+  return args;
+}
+
 async function portInUse(port) {
   try {
     await httpJson(`http://127.0.0.1:${port}/json/version`, { timeoutMs: 800 });
@@ -77,11 +98,12 @@ class PageHandle {
 }
 
 class BrowserSession {
-  constructor({ home, port = defaultPort(), log = () => {}, chrome = chromePath() } = {}) {
+  constructor({ home, port = defaultPort(), log = () => {}, chrome = chromePath(), headless = defaultHeadless() } = {}) {
     this.home = home;
     this.port = port;
     this.log = log;
     this.chrome = chrome;
+    this.headless = !!headless;
     this.conn = null;
     this.launched = false;
     this.owned = false;
@@ -121,16 +143,8 @@ class BrowserSession {
         hint: 'set OKX_CDP_PORT to a free port',
       });
     }
-    const args = [
-      `--user-data-dir=${L.profile}`,
-      `--remote-debugging-port=${this.port}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--window-position=60,60',
-      '--window-size=1440,1000',
-    ];
-    if (process.env.OKX_HEADLESS === '1') args.push('--headless=new');
-    this.log(`launching Chrome (port ${this.port}, profile ${L.profile})`);
+    const args = buildChromeArgs({ profile: L.profile, port: this.port, headless: this.headless });
+    this.log(`launching Chrome (port ${this.port}, profile ${L.profile}, headless=${this.headless})`);
     const child = spawn(this.chrome, args, { detached: true, stdio: 'ignore' });
     child.unref();
     this.child = child;
@@ -238,4 +252,4 @@ class BrowserSession {
   }
 }
 
-module.exports = { BrowserSession, PageHandle, defaultPort, chromePath, portInUse };
+module.exports = { BrowserSession, PageHandle, defaultPort, defaultHeadless, buildChromeArgs, chromePath, portInUse };

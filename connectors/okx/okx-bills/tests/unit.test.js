@@ -137,3 +137,16 @@ test('BrowserSession.quit only sends Browser.close when ownership is established
   assert.equal(owned.owned, false);
   assert.equal(closedConn, true);
 });
+
+test('buildChromeArgs uses headless new without screen position by default', () => {
+  const { buildChromeArgs } = require('../src/browser');
+  const headless = buildChromeArgs({ profile: '/tmp/p', port: 9340, headless: true });
+  assert.ok(headless.includes('--headless=new'));
+  assert.ok(headless.includes('--disable-gpu'));
+  assert.ok(headless.includes('--mute-audio'));
+  assert.ok(!headless.includes('--window-position=60,60'));
+
+  const headed = buildChromeArgs({ profile: '/tmp/p', port: 9340, headless: false });
+  assert.ok(!headed.includes('--headless=new'));
+  assert.ok(headed.includes('--window-position=60,60'));
+});

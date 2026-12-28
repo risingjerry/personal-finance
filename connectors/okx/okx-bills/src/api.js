@@ -35,17 +35,25 @@ function cleanHeaders(headers) {
 
 async function captureTemplate(page, { timeoutMs = 40000, log = () => {} } = {}) {
   const conn = page.conn;
+  let timer = null;
   const found = new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      off();
+      resolve(val);
+    };
     const off = conn.on((msg) => {
       if (msg.method === 'Network.requestWillBeSent') {
         const url = msg.params?.request?.url || '';
         if (url.includes(ORDERS_API) && (!page.sessionId || msg.sessionId === page.sessionId)) {
-          off();
-          resolve(msg.params.request);
+          finish(msg.params.request);
         }
       }
     });
-    setTimeout(() => { off(); resolve(null); }, timeoutMs);
+    timer = setTimeout(() => finish(null), timeoutMs);
   });
   await page.send('Network.enable').catch(() => {});
   log('opening C2C order page to capture request headers');

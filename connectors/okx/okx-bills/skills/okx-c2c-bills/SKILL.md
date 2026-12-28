@@ -31,10 +31,12 @@ okx-bills orders list --limit 20 --side buy --currency USDT
 ## 缺数据或要刷新才同步
 
 ```bash
-okx-bills sync                      # 默认 2017-01-01 至今，按订单号 upsert
+okx-bills sync                      # 默认无头 Chrome 后台同步（不抢屏），2017-01-01 至今按订单号 upsert
 okx-bills sync --from 2026-01 --to 2026-10
+okx-bills sync --headed             # 需要肉眼观察/排查时切回有头窗口（或 OKX_HEADLESS=0）
 ```
 
+- 默认无头（`--headless=new`），定时任务不会弹窗或抢占前台；`auth login` 默认有头以便扫码，`auth status --launch` 默认无头。
 - 403 / `api_forbidden` 是签名过期，`sync` 会自动重载页面重录模板并重试一次。
 - `need_login`：让真人跑 `okx-bills auth login`，在弹出的 Chrome 窗口扫码（或账号密码 + 2FA），
   登录成功后会自动录模板。**不要**让 Agent 自己输密码/2FA。

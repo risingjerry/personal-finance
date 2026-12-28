@@ -47,9 +47,9 @@ okx-bills export --format csv --out ~/Desktop/okx-c2c.csv
 
 | 命令 | 说明 |
 |---|---|
-| `okx-bills auth login [--timeout 300]` | 打开登录窗口并等待登录；登录后立即录制请求模板 |
-| `okx-bills auth status [--launch]` | 会话状态：`ok` / `need_login` / `browser_down` + 模板状态 |
-| `okx-bills sync [--from] [--to] [--order-type all\|completed\|pending] [--page-size 100] [--refresh-template] [--only all\|c2c\|flows]` | 增量同步 C2C 订单 + 充提流水（按 id upsert） |
+| `okx-bills auth login [--timeout 300] [--headless]` | 打开登录窗口并等待登录；登录后立即录制请求模板（默认有头窗口以便扫码） |
+| `okx-bills auth status [--launch] [--headed]` | 会话状态：`ok` / `need_login` / `browser_down` + 模板状态（拉起浏览器时默认无头） |
+| `okx-bills sync [--from] [--to] [--order-type all\|completed\|pending] [--page-size 100] [--refresh-template] [--only all\|c2c\|flows] [--headed]` | 增量同步 C2C 订单 + 充提流水（按 id upsert；默认无头 Chrome，不抢屏、不弹窗） |
 | `okx-bills orders list [--from] [--to] [--side buy\|sell] [--status completed\|cancelled] [--currency USDT] [--q 关键词] [--limit N] [--offset N]` | 查询本地订单 |
 | `okx-bills orders summary [--by month\|side\|currency\|status\|counterparty\|method] [同上过滤]` | 聚合（金额精确十进制字符串，不经过 float） |
 | `okx-bills flows list \| summary [--type deposit\|withdraw] [--by month\|type\|currency\|network\|status] [过滤]` | 查询充值/提币流水 |

@@ -16,14 +16,14 @@ const HELP = `okx-bills — read-only OKX C2C (P2P) order records
 Usage: okx-bills <command> [options] [--home DIR] [--port N] [--pretty]
 
 Commands:
-  auth login [--timeout 300] [--keep-browser]
+  auth login [--timeout 300] [--keep-browser] [--headless]
                                     open the OKX login window, wait for sign-in, then quit Chrome
-  auth status [--launch] [--keep-browser]
-                                    session + template status
+  auth status [--launch] [--keep-browser] [--headed]
+                                    session + template status (headless when launching)
   auth close                        gracefully quit the dedicated OKX Chrome window
   sync [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--order-type all|completed|pending]
-       [--page-size 100] [--refresh-template] [--only all|c2c|flows] [--keep-browser]
-                                    fetch C2C orders + deposit/withdrawal flows, then quit Chrome
+       [--page-size 100] [--refresh-template] [--only all|c2c|flows] [--keep-browser] [--headed]
+                                    fetch C2C orders + deposit/withdrawal flows in headless Chrome, then quit
   orders list [--from] [--to] [--side buy|sell] [--status completed|cancelled]
        [--currency USDT] [--q TEXT] [--limit N] [--offset N] [--include-cancelled]
   orders summary [--by month|side|currency|status|counterparty|method] [filters]
@@ -65,8 +65,8 @@ function filtersFrom(flags) {
   };
 }
 
-async function withBrowser(home, port, fn, { closeBrowser = false, closeOnlyIfLaunched = false } = {}) {
-  const browser = new BrowserSession({ home, port, log: () => {} });
+async function withBrowser(home, port, fn, { closeBrowser = false, closeOnlyIfLaunched = false, headless } = {}) {
+  const browser = new BrowserSession({ home, port, log: () => {}, headless });
   try {
     return await fn(browser);
   } finally {
@@ -83,7 +83,10 @@ async function cmdAuth(flags, positional, ctx) {
   const sub = positional[1] || 'status';
   const { home, port, log } = ctx;
   const keepBrowser = !!flags['keep-browser'];
+  const envHeadless = String(process.env.OKX_HEADLESS ?? '').trim().toLowerCase();
+  const backgroundHeadless = !flags.headed && envHeadless !== '0' && envHeadless !== 'false';
   if (sub === 'login') {
+    const loginHeadless = !!flags.headless || envHeadless === '1' || envHeadless === 'true';
     const res = await withBrowser(home, port, async (browser) => {
       const out = await session.login({
         browser, log, timeoutMs: Math.max(30, Number(flags.timeout ?? 300)) * 1000,
@@ -93,7 +96,7 @@ async function cmdAuth(flags, positional, ctx) {
         await browser.quit();
       }
       return out;
-    });
+    }, { headless: loginHeadless });
     return { cmd: 'auth.login', data: { session: 'ok', ...res, browser: { port, profile: U.layout(home).profile, closed: !keepBrowser } } };
   }
   if (sub === 'close') {
@@ -104,7 +107,7 @@ async function cmdAuth(flags, positional, ctx) {
       await browser.verifyOwnership();
       const closed = await browser.quit();
       return { cmd: 'auth.close', data: { closed, port, profile: U.layout(home).profile } };
-    });
+    }, { headless: backgroundHeadless });
   }
   if (sub === 'status') {
     return withBrowser(home, port, async (browser) => {
@@ -127,15 +130,17 @@ async function cmdAuth(flags, positional, ctx) {
           browser: { port, profile: U.layout(home).profile },
         },
       };
-    }, { closeBrowser: !keepBrowser, closeOnlyIfLaunched: true });
+    }, { closeBrowser: !keepBrowser, closeOnlyIfLaunched: true, headless: backgroundHeadless });
   }
   throw new CliError(codes.USAGE, `unknown auth subcommand: ${sub}`);
 }
 
 async function cmdSync(flags, positional, ctx) {
+  const envHeadless = String(process.env.OKX_HEADLESS ?? '').trim().toLowerCase();
+  const headless = !flags.headed && envHeadless !== '0' && envHeadless !== 'false';
   const data = await withBrowser(ctx.home, ctx.port, (browser) => runSync({
     browser, home: ctx.home, flags, log: ctx.log,
-  }), { closeBrowser: !flags['keep-browser'] });
+  }), { closeBrowser: !flags['keep-browser'], headless });
   return { cmd: 'sync', data };
 }
 
@@ -255,7 +260,7 @@ async function cmdDoctor(flags, positional, ctx) {
   const tpl = U.readJson(L.template, null);
   add('template', tpl && tpl.capturedAt ? 'ok' : 'warn', tpl ? `captured ${tpl.capturedAt}` : 'none (captured during sync/login)');
   if (!flags.offline) {
-    const browser = new BrowserSession({ home: ctx.home, port: ctx.port, log: () => {} });
+    const browser = new BrowserSession({ home: ctx.home, port: ctx.port, log: () => {}, headless: true });
     try {
       const up = await browser.isUp();
       add('browser', up ? 'ok' : 'warn', up ? `CDP on ${ctx.port}` : 'not running');
