@@ -126,8 +126,238 @@ def _prev_month(ym: str) -> str:
 
 _ROLE_ORDER = {'operating': 0, 'sourcing_pool': 1, 'pass_through': 2}
 
+_DEFAULT_DEBT_CHANNELS = (
+    ('credit_card', '信用卡还款', re.compile(r'信用卡|bocom-credit|credit_card', re.I)),
+    ('huabei', '花呗', re.compile(r'花呗')),
+    ('jd_credit', '白条与金条', re.compile(r'白条|金条')),
+    ('consumer_loan', '消费贷款', re.compile(r'中融|国投泰康|信托|小额贷款|小贷|消费金融|借呗|微粒贷|放心借')),
+    ('naquhua', '携程拿去花', re.compile(r'拿去花|携程金融|趣游保理')),
+    ('meituan_yuefu', '美团月付', re.compile(r'美团月付|meituan-yuefu|美团金融', re.I)),
+    ('douyin_yuefu', '抖音月付', re.compile(r'抖音月付|douyin_yuefu|douyin-yuefu', re.I)),
+)
 
-def _compute_pnl(rows, project_roles: dict | None = None) -> dict:
+
+def _debt_channel_of(r, debt_plans: list | None = None, custom_channels: list | None = None,
+                     project_roles: dict | None = None) -> tuple[str, str] | None:
+    """Return (channel_key, channel_label) if event row is an actual debt/installment repayment, else None."""
+    if r['refunded']:
+        return None
+    kind = r['kind'] or ''
+    sign = r['sign'] or 0
+    book = r['book'] or 'personal'
+    proj = r['project']
+    bk = book + (f'/{proj}' if proj else '')
+    roles = project_roles or {}
+    acct = str(r['account'] or '')
+    cp = str(r['counterparty'] or '')
+    title = str(r['title'] or '')
+    text = f'{acct} {cp} {title}'
+    occ = str(r['occurred'] or '')[:10]
+    amt = _dec(r['amount'])
+
+    # 1. Explicit debt-repay project role (e.g. family installment / personal loan repayment)
+    if roles.get(bk) == 'debt_repay' and sign < 0:
+        for plan in (debt_plans or []):
+            if _plan_matches_row(plan, r):
+                return (str(plan.get('category') or 'installment'), str(plan.get('category_label') or '分期与借款'))
+        return ('installment', '分期与借款')
+
+    # 2. Match configured debt plans (even if not explicitly tagged with debt_repay role)
+    for plan in (debt_plans or []):
+        if _plan_matches_row(plan, r):
+            return (str(plan.get('category') or 'installment'), str(plan.get('category_label') or '分期与借款'))
+
+    # 3. Built-in / custom credit-line repayment detectors (exclude loan disbursements!)
+    # Credit-line accounts (credit card / yuefu / naquhua) record repayments as positive inflows on the credit line.
+    is_credit_acct = bool(re.search(r'credit|yuefu|naquhua', acct, re.I))
+    is_repay_word = bool(re.search(r'还款|金条及白条|中融|国投泰康|小额贷款|消费金融|借呗|微粒贷', f'{cp} {title}'))
+    if not is_repay_word:
+        return None
+    if is_credit_acct:
+        if sign <= 0 or kind != 'internal':
+            return None
+    elif re.search(r'花呗', f'{cp} {title}') and '还款' in f'{cp} {title}':
+        # Official Alipay export marks Huabei auto/manual repayments as direction=none (sign=0) once succeeded.
+        if kind != 'internal' or sign > 0 or '失败' in title:
+            return None
+    else:
+        # From a bank / wallet account, repayments are strictly outflows (sign < 0).
+        # Positive inflows from a lender (e.g. loan disbursement) must never count as repayments.
+        if sign >= 0 or kind != 'internal':
+            return None
+        # Skip failed/closed markers if any legacy row slipped through
+        if '失败' in title:
+            return None
+
+    for ch in (custom_channels or []):
+        pat = ch.get('pattern')
+        if pat and re.search(pat, text, re.I):
+            return (str(ch['key']), str(ch['label']))
+    for key, label, rx in _DEFAULT_DEBT_CHANNELS:
+        if rx.search(text):
+            return (key, label)
+    if '还款' in text and occ and amt > 0:
+        return ('other_debt', '其他信用还款')
+    return None
+
+
+def _plan_matches_row(plan: dict, r) -> bool:
+    """Check whether event row matches one debt plan (or one of its multi-lender parts)."""
+    if r['refunded'] or (r['sign'] or 0) >= 0:
+        return False
+    occ = str(r['occurred'] or '')[:10]
+    amt = _dec(r['amount'])
+    text = f"{r['account'] or ''} {r['counterparty'] or ''} {r['title'] or ''}"
+    after = str(plan.get('match_after') or '')
+    if after and occ < after:
+        return False
+    before = str(plan.get('match_before') or '')
+    if before and occ > before:
+        return False
+    parts = plan.get('parts')
+    if parts:
+        for part in parts:
+            pa = str(part.get('match_after') or after)
+            if pa and occ < pa:
+                continue
+            mcp = str(part.get('match_counterparty') or '')
+            if mcp and not re.search(mcp, text, re.I):
+                continue
+            mamt = part.get('match_amount')
+            if mamt is not None and abs(amt - _dec(mamt)) > Decimal('0.02'):
+                continue
+            return True
+        return False
+    mcp = str(plan.get('match_counterparty') or '')
+    if not mcp:
+        return False
+    if not re.search(mcp, text, re.I):
+        return False
+    if plan.get('match_amount') is not None:
+        return abs(amt - _dec(plan['match_amount'])) <= Decimal('0.02')
+    if plan.get('match_min_amount') is not None and amt < _dec(plan['match_min_amount']):
+        return False
+    return True
+
+
+def _load_external_pnl(period: str, months: list[str]) -> dict | None:
+    """Load optional external authoritative P&L snapshot (e.g. multi-currency store ledger)."""
+    c = cfg()
+    raw_ref = getattr(c, 'external_pnl', None)
+    path = Path(raw_ref).expanduser() if raw_ref else (c.home / 'external-pnl.json')
+    if raw_ref and not path.is_absolute():
+        path = c.home / raw_ref
+    if not path.is_file():
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return None
+    m_map = doc.get('months') or {}
+    if not m_map:
+        return None
+    p = (period or '6m').strip()
+    if re.fullmatch(r'\d{4}-\d{2}', p):
+        keys = [p] if p in m_map else []
+    elif p == '6m' and months:
+        keys = [m for m in months[:6] if m in m_map]
+    elif p == '12m' and months:
+        keys = [m for m in months[:12] if m in m_map]
+    else:
+        keys = sorted(m_map.keys())
+    if not keys:
+        return None
+
+    rev = cost = goods = fee = ref = fixed = loss = net = missing = Decimal(0)
+    days_cov = 0
+    ch_acc: dict[str, dict] = {}
+    sp_acc: dict[str, dict] = {}
+    prod_acc: dict[str, dict] = {}
+    daily_out = []
+    for k in sorted(keys):
+        md = m_map[k]
+        days_cov += int(md.get('days_covered') or 0)
+        rev += _dec(md.get('revenue'))
+        cost += _dec(md.get('cost'))
+        goods += _dec(md.get('goods_cost'))
+        fee += _dec(md.get('pay_fee'))
+        ref += _dec(md.get('referral'))
+        fixed += _dec(md.get('fixed_cost'))
+        loss += _dec(md.get('refund_loss'))
+        net += _dec(md.get('net_profit'))
+        missing += _dec(md.get('missing_cost_rev'))
+        for ch in (md.get('channels') or []):
+            ck = ch['key']
+            cur = ch_acc.setdefault(ck, {'key': ck, 'label': ch.get('label', ck), 'orders': 0,
+                                         'revenue': Decimal(0), 'cost': Decimal(0), 'net_profit': Decimal(0)})
+            cur['orders'] += int(ch.get('orders') or 0)
+            cur['revenue'] += _dec(ch.get('revenue'))
+            cur['cost'] += _dec(ch.get('cost'))
+            cur['net_profit'] += _dec(ch.get('net_profit'))
+        for sp in (md.get('consumer_split') or []):
+            sk = sp['key']
+            cur = sp_acc.setdefault(sk, {'key': sk, 'label': sp.get('label', sk), 'orders': 0, 'revenue': Decimal(0)})
+            cur['orders'] += int(sp.get('orders') or 0)
+            cur['revenue'] += _dec(sp.get('revenue'))
+        for pr in (md.get('top_products') or []):
+            pn = pr['product']
+            cur = prod_acc.setdefault(pn, {'product': pn, 'orders': 0, 'revenue': Decimal(0),
+                                           'cost': Decimal(0), 'gross_profit': Decimal(0)})
+            cur['orders'] += int(pr.get('orders') or 0)
+            cur['revenue'] += _dec(pr.get('revenue'))
+            cur['cost'] += _dec(pr.get('cost'))
+            cur['gross_profit'] += _dec(pr.get('gross_profit'))
+        if len(keys) == 1:
+            daily_out = md.get('daily') or []
+
+    channels_out = []
+    for ck in ('consumer', 'agent'):
+        if ck not in ch_acc:
+            continue
+        cur = ch_acc[ck]
+        margin = round(float(cur['net_profit'] / cur['revenue'] * 100), 1) if cur['revenue'] > 0 else None
+        channels_out.append({
+            'key': ck, 'label': cur['label'], 'orders': cur['orders'],
+            'revenue': _fmt(cur['revenue']), 'cost': _fmt(cur['cost']),
+            'net_profit': _fmt(cur['net_profit']), 'margin_pct': margin,
+        })
+    split_out = [
+        {'key': sk, 'label': sp_acc[sk]['label'], 'orders': sp_acc[sk]['orders'], 'revenue': _fmt(sp_acc[sk]['revenue'])}
+        for sk in ('alipay', 'usdt', 'balance') if sk in sp_acc
+    ]
+    top_products = [
+        {
+            'product': cur['product'], 'orders': cur['orders'],
+            'revenue': _fmt(cur['revenue']), 'cost': _fmt(cur['cost']),
+            'gross_profit': _fmt(cur['gross_profit']),
+        }
+        for cur in sorted(prod_acc.values(), key=lambda x: -x['gross_profit'])[:12]
+    ]
+    return {
+        'source_label': doc.get('source_label') or '业务后台真实成本账',
+        'synced_at': doc.get('synced_at') or '',
+        'customer_wallet_liability': _fmt(_dec(doc.get('customer_wallet_liability'))),
+        'covered_months': sorted(keys),
+        'days_covered': days_cov,
+        'revenue': _fmt(rev),
+        'cost': _fmt(cost),
+        'goods_cost': _fmt(goods),
+        'pay_fee': _fmt(fee),
+        'referral': _fmt(ref),
+        'fixed_cost': _fmt(fixed),
+        'refund_loss': _fmt(loss),
+        'net_profit': _fmt(net),
+        'margin_pct': round(float(net / rev * 100), 1) if rev > 0 else None,
+        'missing_cost_rev': _fmt(missing),
+        'channels': channels_out,
+        'consumer_split': split_out,
+        'top_products': top_products,
+        'daily': daily_out,
+    }
+
+
+def _compute_pnl(rows, project_roles: dict | None = None, debt_plans: list | None = None,
+                 debt_channels: list | None = None) -> dict:
     roles = project_roles or {}
     core_rev = Decimal(0)
     direct_cost = Decimal(0)
@@ -138,6 +368,8 @@ def _compute_pnl(rows, project_roles: dict | None = None) -> dict:
     pers_inc = Decimal(0)
     pers_spend = Decimal(0)
     reimb = Decimal(0)
+    financed = Decimal(0)
+    debt_repaid = Decimal(0)
 
     for r in rows:
         if r['refunded']:
@@ -153,6 +385,15 @@ def _compute_pnl(rows, project_roles: dict | None = None) -> dict:
         role = roles.get(bk)
 
         if book.startswith('business'):
+            if kind == 'refund' and sign < 0:
+                # Merchant order refund reduces revenue instead of inflating direct cost.
+                if role == 'sourcing_pool':
+                    sourcing_in -= net_amt
+                elif role == 'pass_through':
+                    pt_in -= net_amt
+                else:
+                    core_rev -= net_amt
+                continue
             inflow = net_amt if (kind in ('income', 'p2p', 'refund') and sign > 0) else Decimal(0)
             outflow = (net_amt if (kind in ('purchase', 'p2p') and sign < 0) or kind == 'fee' else Decimal(0)) + intr
             if role == 'sourcing_pool':
@@ -170,7 +411,14 @@ def _compute_pnl(rows, project_roles: dict | None = None) -> dict:
                     reimb += net_amt
                 elif kind == 'refund' and sign > 0:
                     reimb -= net_amt
+            elif role == 'financed_purchase':
+                if kind == 'purchase' and sign < 0:
+                    financed += net_amt
+                elif kind == 'refund' and sign > 0:
+                    financed -= net_amt
             else:
+                if _debt_channel_of(r, debt_plans, debt_channels, roles) is not None:
+                    debt_repaid += amt
                 if kind == 'income' and sign > 0:
                     pers_inc += net_amt
                 elif kind == 'purchase' and sign < 0:
@@ -187,6 +435,7 @@ def _compute_pnl(rows, project_roles: dict | None = None) -> dict:
     pt_net = pt_in - pt_out
     biz_net_cash = operating_profit + pt_net
     final_net_savings = biz_net_cash + pers_inc - pers_spend
+    cash_after_debt = final_net_savings - debt_repaid
     margin_pct = round(float(operating_profit / core_rev * 100), 1) if core_rev > 0 else None
 
     return {
@@ -205,6 +454,9 @@ def _compute_pnl(rows, project_roles: dict | None = None) -> dict:
         'personal_income': _fmt(pers_inc),
         'personal_net_spend': _fmt(pers_spend),
         'reimburse_pending': _fmt(reimb),
+        'financed_purchase': _fmt(financed),
+        'debt_repaid': _fmt(debt_repaid),
+        'cash_after_debt': _fmt(cash_after_debt),
         'final_net_savings': _fmt(final_net_savings),
     }
 
@@ -213,9 +465,12 @@ def overview_data(period: str = '6m') -> dict:
     c = cfg()
     project_roles = getattr(c, 'project_roles', {}) or {}
     project_labels = getattr(c, 'project_labels', {}) or {}
+    debt_plans = getattr(c, 'debt_plans', []) or []
+    debt_channels = getattr(c, 'debt_channels', []) or []
     if not c.db.is_file():
         return {
             'selected': period, 'months': [], 'kpis': {}, 'prev_kpis': None, 'pnl': {}, 'prev_pnl': None,
+            'external_pnl': None, 'reconciliation': None, 'debt_summary': None,
             'project_labels': project_labels, 'monthly': [], 'daily': [],
             'actions': [], 'personal_categories': [], 'business_projects': [],
             'top_merchants': [], 'confirm_book_for': [], 'health_summary': {'ok': False, 'issues': 0, 'stale_ledgers': []},
@@ -244,8 +499,8 @@ def overview_data(period: str = '6m') -> dict:
         is_single_month = bool(re.fullmatch(r'\d{4}-\d{2}', (period or '').strip()))
 
         rows = db.execute(
-            f"""SELECT e.kind, e.book, e.project, e.book_by, e.occurred, e.amount, e.sign,
-                       e.counterparty, e.title, e.refunded, e.interest
+            f"""SELECT e.id, e.kind, e.book, e.project, e.book_by, e.occurred, e.amount, e.sign,
+                       e.account, e.counterparty, e.title, e.refunded, e.interest
                 FROM events e WHERE {where}""",
             params,
         )
@@ -287,6 +542,8 @@ def overview_data(period: str = '6m') -> dict:
                     d['purchase_out'] += net_amt; kpi['business_expense'] += net_amt
                 elif kind == 'refund' and sign > 0:
                     d['refund'] += net_amt; kpi['business_refund'] += net_amt
+                elif kind == 'refund' and sign < 0:
+                    d['refund'] -= net_amt; kpi['business_refund'] -= net_amt
                 elif kind == 'p2p' and sign > 0:
                     d['p2p_in'] += net_amt; kpi['business_p2p_in'] += net_amt
                 elif kind == 'p2p' and sign < 0:
@@ -301,12 +558,13 @@ def overview_data(period: str = '6m') -> dict:
                 if kind == 'income' and sign > 0:
                     kpi['personal_income'] += net_amt
                 elif kind == 'purchase' and sign < 0:
-                    kpi['personal_expense'] += net_amt
-                    cat = category_of(r['counterparty'], r['title'], kind, book)
-                    cat_totals[cat][0] += net_amt
-                    cat_totals[cat][1] += 1
-                    merchants[cp][0] += net_amt
-                    merchants[cp][1] += 1
+                    if project_roles.get(bk) != 'financed_purchase':
+                        kpi['personal_expense'] += net_amt
+                        cat = category_of(r['counterparty'], r['title'], kind, book)
+                        cat_totals[cat][0] += net_amt
+                        cat_totals[cat][1] += 1
+                        merchants[cp][0] += net_amt
+                        merchants[cp][1] += 1
                 elif kind == 'refund' and sign > 0:
                     kpi['personal_refund'] += net_amt
                 elif kind == 'p2p' and sign > 0:
@@ -327,7 +585,7 @@ def overview_data(period: str = '6m') -> dict:
                     item['last_at'] = day
                     item['sample'] = str(r['title'] or '')[:80]
 
-        pnl = _compute_pnl(period_rows, project_roles)
+        pnl = _compute_pnl(period_rows, project_roles, debt_plans, debt_channels)
 
         prev_kpis = None
         prev_pnl = None
@@ -338,19 +596,21 @@ def overview_data(period: str = '6m') -> dict:
                 'business_income': Decimal(0), 'business_expense': Decimal(0),
             }
             prev_rows = db.execute(
-                "SELECT book, project, kind, sign, amount, refunded, interest FROM events WHERE refunded=0 AND substr(occurred,1,7)=?",
+                "SELECT id, book, project, kind, sign, amount, account, counterparty, title, occurred, refunded, interest FROM events WHERE refunded=0 AND substr(occurred,1,7)=?",
                 (pm,),
             ).fetchall()
             if prev_rows:
                 for r in prev_rows:
                     amt = _dec(r['amount']) - _dec(r['interest'])
                     is_biz = (r['book'] or '').startswith('business')
+                    bk_p = (r['book'] or 'personal') + (f"/{r['project']}" if r['project'] else '')
                     if r['kind'] == 'income' and (r['sign'] or 0) > 0:
                         pk['business_income' if is_biz else 'personal_income'] += amt
                     elif r['kind'] == 'purchase' and (r['sign'] or 0) < 0:
-                        pk['business_expense' if is_biz else 'personal_expense'] += amt
+                        if is_biz or project_roles.get(bk_p) != 'financed_purchase':
+                            pk['business_expense' if is_biz else 'personal_expense'] += amt
                 prev_kpis = {**{k: _fmt(v) for k, v in pk.items()}, 'month': pm}
-                prev_pnl = {**_compute_pnl(prev_rows, project_roles), 'month': pm}
+                prev_pnl = {**_compute_pnl(prev_rows, project_roles, debt_plans, debt_channels), 'month': pm}
 
         # Trend series: latest 6 months for '6m' view, else latest 12 months (chronological asc)
         trend_limit = 6 if (period or '6m').strip() == '6m' else 12
@@ -363,7 +623,8 @@ def overview_data(period: str = '6m') -> dict:
         if trend_months:
             ph = ','.join('?' * len(trend_months))
             for r in db.execute(
-                f"""SELECT substr(occurred,1,7) AS ym, book, project, kind, sign, amount, refunded, interest
+                f"""SELECT substr(occurred,1,7) AS ym, id, book, project, kind, sign, amount, account,
+                           counterparty, title, occurred, refunded, interest
                     FROM events WHERE refunded=0 AND substr(occurred,1,7) IN ({ph})""",
                 tuple(trend_months),
             ):
@@ -373,19 +634,22 @@ def overview_data(period: str = '6m') -> dict:
                 monthly_rows[r['ym']].append(r)
                 amt = _dec(r['amount']) - _dec(r['interest'])
                 is_biz = (r['book'] or '').startswith('business')
+                bk_m = (r['book'] or 'personal') + (f"/{r['project']}" if r['project'] else '')
                 if r['kind'] == 'income' and (r['sign'] or 0) > 0:
                     m['business_income' if is_biz else 'personal_income'] += amt
                 elif r['kind'] == 'purchase' and (r['sign'] or 0) < 0:
-                    m['business_expense' if is_biz else 'personal_expense'] += amt
+                    if is_biz or project_roles.get(bk_m) != 'financed_purchase':
+                        m['business_expense' if is_biz else 'personal_expense'] += amt
         monthly_out = []
         for m in trend_months:
-            mp = _compute_pnl(monthly_rows[m], project_roles)
+            mp = _compute_pnl(monthly_rows[m], project_roles, debt_plans, debt_channels)
             monthly_out.append({
                 **{k: (v if k == 'month' else _fmt(v)) for k, v in monthly_map[m].items()},
                 'core_revenue': mp['core_revenue'],
                 'total_cost': mp['total_cost'],
                 'operating_profit': mp['operating_profit'],
                 'personal_net_spend': mp['personal_net_spend'],
+                'debt_repaid': mp['debt_repaid'],
             })
     finally:
         db.close()
@@ -456,6 +720,30 @@ def overview_data(period: str = '6m') -> dict:
             '_sort': (_ROLE_ORDER.get(role, 0), -float(max(rev, cost))),
         })
     business_projects.sort(key=lambda x: x.pop('_sort'))
+    external_pnl = _load_external_pnl(period, months)
+    reconciliation = None
+    if external_pnl is not None:
+        ext_net = _dec(external_pnl['net_profit'])
+        rmb_net = _dec(pnl['operating_profit'])
+        diff = rmb_net - ext_net
+        true_net_after_all = (
+            ext_net
+            + _dec(pnl['pass_through_net'])
+            + _dec(pnl['personal_income'])
+            - _dec(pnl['personal_net_spend'])
+            - _dec(pnl['debt_repaid'])
+        )
+        reconciliation = {
+            'external_net_profit': _fmt(ext_net),
+            'rmb_operating_profit': _fmt(rmb_net),
+            'delta_rmb_minus_external': _fmt(diff),
+            'customer_wallet_liability': external_pnl['customer_wallet_liability'],
+            'true_cash_after_spend_and_debt': _fmt(true_net_after_all),
+        }
+
+    debt_full = debts_data(period)
+    debt_summary = debt_full.get('summary')
+
     return {
         'selected': period,
         'months': months,
@@ -463,6 +751,9 @@ def overview_data(period: str = '6m') -> dict:
         'prev_kpis': prev_kpis,
         'pnl': pnl,
         'prev_pnl': prev_pnl,
+        'external_pnl': external_pnl,
+        'reconciliation': reconciliation,
+        'debt_summary': debt_summary,
         'project_labels': project_labels,
         'monthly': monthly_out,
         'daily': [
@@ -489,6 +780,253 @@ def overview_data(period: str = '6m') -> dict:
             'stale_ledgers': stale_ledgers,
             'storage': h['storage'],
         },
+    }
+
+
+def _next_due_date(due_day: int | None, today: dt.date, end_date_str: str = '') -> str:
+    if not due_day:
+        return ''
+    day = max(1, min(28, int(due_day)))
+    cand = dt.date(today.year, today.month, day)
+    if cand < today:
+        ny, nm = (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1)
+        cand = dt.date(ny, nm, day)
+    if end_date_str:
+        try:
+            end_d = dt.date.fromisoformat(end_date_str[:10])
+            if cand > end_d:
+                return end_date_str[:10]
+        except ValueError:
+            pass
+    return cand.isoformat()
+
+
+def debts_data(period: str = 'all') -> dict:
+    """Credit-card, loan, and installment repayment history + live progress against configured plans."""
+    c = cfg()
+    project_roles = getattr(c, 'project_roles', {}) or {}
+    debt_plans = getattr(c, 'debt_plans', []) or []
+    debt_channels = getattr(c, 'debt_channels', []) or []
+    if not c.db.is_file():
+        return {
+            'selected': period, 'months': [],
+            'summary': {
+                'period_repaid': '0.00', 'ytd_repaid': '0.00', 'all_time_repaid': '0.00',
+                'total_remaining_debt': '0.00', 'monthly_fixed_repayment': '0.00', 'active_plans_count': 0,
+            },
+            'plans': [], 'channels': [], 'monthly_series': [], 'history': [],
+        }
+
+    db = connect(c.db, readonly=True)
+    try:
+        months = _months(db)
+        if (period or '').strip() == 'latest':
+            period = months[0] if months else '6m'
+        sel_where, sel_params = _period_clause(period, months)
+        sel_ids = {
+            r[0] for r in db.execute(f'SELECT e.id FROM events e WHERE e.refunded=0 AND ({sel_where})', sel_params)
+        }
+        all_rows = db.execute(
+            """SELECT e.id, e.kind, e.book, e.project, e.book_by, e.occurred, e.amount, e.sign,
+                      e.account, e.counterparty, e.title, e.refunded, e.interest
+               FROM events e
+               WHERE e.refunded=0 AND e.occurred IS NOT NULL
+               ORDER BY e.occurred DESC, e.id"""
+        ).fetchall()
+    finally:
+        db.close()
+
+    today = dt.datetime.now(c.tz).date()
+    cur_year = (months[0][:4] if months else str(today.year))
+
+    period_repaid = Decimal(0)
+    ytd_repaid = Decimal(0)
+    all_time_repaid = Decimal(0)
+    ch_totals: dict[str, dict] = {}
+    monthly_map: dict[str, dict[str, Decimal]] = collections.defaultdict(lambda: collections.defaultdict(Decimal))
+    history = []
+
+    for r in all_rows:
+        ch = _debt_channel_of(r, debt_plans, debt_channels, project_roles)
+        if ch is None:
+            continue
+        ckey, clabel = ch
+        amt = _dec(r['amount'])
+        occ = str(r['occurred'] or '')
+        ym = occ[:7]
+        all_time_repaid += amt
+        if occ[:4] == cur_year:
+            ytd_repaid += amt
+        if r['id'] in sel_ids:
+            period_repaid += amt
+            ct = ch_totals.setdefault(ckey, {'key': ckey, 'label': clabel, 'amount': Decimal(0), 'count': 0, 'last_at': ''})
+            ct['amount'] += amt
+            ct['count'] += 1
+            if occ[:10] >= ct['last_at']:
+                ct['last_at'] = occ[:10]
+            history.append({
+                'id': r['id'],
+                'occurred': occ,
+                'channel_key': ckey,
+                'channel_label': clabel,
+                'category': clabel,
+                'amount': _fmt(amt),
+                'interest': _fmt(_dec(r['interest'])) if r['interest'] else None,
+                'account': r['account'],
+                'counterparty': r['counterparty'],
+                'title': r['title'],
+                'kind': r['kind'],
+                'book': r['book'],
+                'project': r['project'],
+                'book_by': r['book_by'],
+                'links': [],
+            })
+        if ym:
+            monthly_map[ym][ckey] += amt
+
+    # Attach multi-source evidence links for newest history rows
+    ev_ids = [h['id'] for h in history[:200]]
+    if ev_ids:
+        db2 = connect(c.db, readonly=True)
+        try:
+            ph = ','.join('?' * len(ev_ids))
+            lrows = db2.execute(
+                f"""WITH page_links AS (
+                        SELECT event, record_key, source, dataset, role, how
+                        FROM links
+                        WHERE event IN ({ph})
+                    ),
+                    latest_obs AS (
+                        SELECT record_key, payload
+                        FROM observations
+                        WHERE rowid IN (
+                            SELECT MAX(rowid)
+                            FROM observations
+                            WHERE record_key IN (SELECT DISTINCT record_key FROM page_links)
+                            GROUP BY record_key
+                        )
+                    )
+                    SELECT pl.event, pl.source, pl.dataset, pl.role, pl.how, lo.payload
+                    FROM page_links pl
+                    LEFT JOIN latest_obs lo ON lo.record_key = pl.record_key""",
+                ev_ids,
+            ).fetchall()
+        finally:
+            db2.close()
+        links_by_ev: dict[str, list] = collections.defaultdict(list)
+        for lr in lrows:
+            entry = {'source': lr['source'], 'dataset': lr['dataset'], 'role': lr['role'], 'how': lr['how']}
+            if lr['role'] == 'detail' and lr['payload']:
+                det = _detail_summary(lr['payload'])
+                if det:
+                    entry['detail'] = det
+            links_by_ev[lr['event']].append(entry)
+        for h in history:
+            if h['id'] in links_by_ev:
+                h['links'] = links_by_ev[h['id']]
+
+    # Reconcile configured installment / loan plans against live evidence events
+    plans_out = []
+    total_remaining = Decimal(0)
+    monthly_fixed = Decimal(0)
+    active_count = 0
+    for plan in debt_plans:
+        status = str(plan.get('status') or 'active')
+        principal = _dec(plan.get('principal'))
+        total_n = int(plan.get('total_installments') or 0)
+        inst_amt = _dec(plan.get('installment_amount'))
+        base_paid_n = int(plan.get('paid_installments_base') or 0)
+        base_paid_amt = _dec(plan.get('paid_amount_base'))
+        matched = []
+        for r in all_rows:
+            if _plan_matches_row(plan, r):
+                matched.append({
+                    'id': r['id'],
+                    'occurred': str(r['occurred'] or '')[:10],
+                    'amount': _fmt(_dec(r['amount'])),
+                    'account': r['account'],
+                    'counterparty': r['counterparty'],
+                })
+        matched_amt = sum((_dec(m['amount']) for m in matched), Decimal(0))
+        parts = plan.get('parts') or []
+        if status == 'settled':
+            paid_amt = _dec(plan.get('paid_amount')) if plan.get('paid_amount') is not None else principal
+            rem_amt = Decimal(0)
+            paid_n = total_n
+            rem_n = 0
+            progress = 100.0
+            next_due = ''
+        else:
+            if parts and inst_amt > 0:
+                paid_amt = base_paid_amt + matched_amt
+                paid_n = base_paid_n + int((matched_amt / inst_amt).to_integral_value(rounding='ROUND_DOWN'))
+            else:
+                paid_amt = base_paid_amt + matched_amt
+                paid_n = base_paid_n + len(matched)
+            total_schedule = (inst_amt * total_n) if (inst_amt > 0 and total_n > 0) else principal
+            rem_amt = max(Decimal(0), total_schedule - paid_amt)
+            rem_n = max(0, total_n - paid_n) if total_n > 0 else 0
+            progress = round(float(paid_amt / total_schedule * 100), 1) if total_schedule > 0 else 0.0
+            if rem_amt <= Decimal('0.01'):
+                status = 'settled'
+                next_due = ''
+            else:
+                active_count += 1
+                total_remaining += rem_amt
+                if plan.get('due_day'):
+                    monthly_fixed += inst_amt
+                next_due = _next_due_date(plan.get('due_day'), today, str(plan.get('end_date') or ''))
+
+        plans_out.append({
+            'id': plan.get('id') or '',
+            'name': plan.get('name') or '',
+            'lender': plan.get('lender') or '',
+            'category': plan.get('category') or 'installment',
+            'status': status,
+            'principal': _fmt(principal),
+            'installment_amount': _fmt(inst_amt),
+            'total_installments': total_n,
+            'paid_installments': paid_n,
+            'remaining_installments': rem_n,
+            'paid_amount': _fmt(paid_amt),
+            'remaining_amount': _fmt(rem_amt),
+            'progress_pct': min(100.0, max(0.0, progress)),
+            'start_date': plan.get('start_date') or '',
+            'due_day': plan.get('due_day'),
+            'end_date': plan.get('end_date') or '',
+            'next_due_date': next_due,
+            'note': plan.get('note') or '',
+            'matched_events': matched[:24],
+        })
+
+    channels_out = sorted(
+        [{**v, 'amount': _fmt(v['amount'])} for v in ch_totals.values()],
+        key=lambda x: -float(_dec(x['amount'])),
+    )
+    trend_months = sorted(monthly_map.keys())[-12:]
+    monthly_series = [
+        {
+            'month': m,
+            'total': _fmt(sum(monthly_map[m].values(), Decimal(0))),
+            **{k: _fmt(v) for k, v in monthly_map[m].items()},
+        }
+        for m in trend_months
+    ]
+    return {
+        'selected': period,
+        'months': months,
+        'summary': {
+            'period_repaid': _fmt(period_repaid),
+            'ytd_repaid': _fmt(ytd_repaid),
+            'all_time_repaid': _fmt(all_time_repaid),
+            'total_remaining_debt': _fmt(total_remaining),
+            'monthly_fixed_repayment': _fmt(monthly_fixed),
+            'active_plans_count': active_count,
+        },
+        'plans': plans_out,
+        'channels': channels_out,
+        'monthly_series': monthly_series,
+        'history': history,
     }
 
 
@@ -998,6 +1536,8 @@ def make_handler():
                         self.end_headers()
                 elif parsed.path == '/api/overview':
                     self._json(overview_data(one('period', '6m')))
+                elif parsed.path == '/api/debts':
+                    self._json(debts_data(one('period', 'all')))
                 elif parsed.path == '/api/events':
                     self._json(events_data(
                         period=one('period', 'all'), book=one('book'), kind=one('kind'),

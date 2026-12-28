@@ -38,6 +38,7 @@ def kind_of(o):  # tests only
  """Event kind from its anchor: purchase, refund, income, p2p, internal."""
  t=f"{o.get('kind_hint') or ''} {o.get('counterparty') or ''} {o.get('title') or ''} {o.get('status') or ''}"
  if o['sign']==0 or own_transfer(o) or re.search(r'充值到|转入零钱',t):return 'internal'
+ if o['sign']<0 and ('商户退款' in str(o.get('kind_hint') or '') or re.fullmatch(r'订单\d+',str(o.get('title') or '').strip())):return 'refund'
  if re.search(r'转账|红包|群收款|零花钱|\btransfer\b',t,re.I):return 'p2p'
  if o['sign']>0:return 'refund' if re.search(r'退款|退回',t) else 'income'
  return 'purchase'

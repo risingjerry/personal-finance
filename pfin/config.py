@@ -28,9 +28,13 @@ class Config:
   self.owner=c.get('owner') or self._load('owner.json',{}).get('names',[])
   # Account id -> {"book": "business", "label": "..."}: accounts that only serve one book default to it.
   self.accounts=c.get('accounts',{})
-  # Optional project accounting roles ("operating" | "sourcing_pool" | "pass_through" | "reimburse") and display labels.
+  # Optional project accounting roles ("operating" | "sourcing_pool" | "pass_through" | "reimburse" | "financed_purchase" | "debt_repay") and display labels.
   self.project_roles=c.get('project_roles',{})
   self.project_labels=c.get('project_labels',{})
+  # Optional external authoritative P&L snapshot file (relative to PFIN_HOME or absolute path) and debt plans.
+  self.external_pnl=c.get('external_pnl')
+  self.debt_plans=c.get('debt_plans',[])
+  self.debt_channels=c.get('debt_channels',[])
   # Screen-read app lists that do not print the card number: dataset -> last four digits.
   self.cards=c.get('cards',{})
   # Collectors: which WeChat client to read, where phone screen reads land, a Python with openpyxl for .xlsx.

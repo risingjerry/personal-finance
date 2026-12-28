@@ -113,6 +113,19 @@ class ResolveTests(unittest.TestCase):
   L={'principal':'10000.00','payments':['880.00']*11+['880.12'],'first':'2022-10'}
   its=[loan_interest(L,dt.datetime(2022+(9+i)//12,(9+i)%12+1,19)) for i in range(12)]
   self.assertEqual(sum(its),Decimal('560.12'));self.assertGreater(its[0],its[-1]);self.assertIsNone(loan_interest(L,dt.datetime(2023,10,19)))
+ def test_failed_alipay_repayment_and_withdrawal_dropped(self):
+  r1=ali('alipay','f1',{'trade_no':'F1','amount':'100.00','direction':'none','status':'还款失败','counterparty':'花呗','item':'花呗自动还款','paid_at':'2026-12-01T18:00:00+08:00'})
+  r2=ali('alipay','f2',{'trade_no':'F2','amount':'500.00','direction':'none','status':'提现失败，已退回余额','counterparty':'某银行','item':'提现-实时提现','paid_at':'2026-12-02T18:00:00+08:00'})
+  r3=ali('alipay','f3',{'trade_no':'F3','amount':'100.00','direction':'none','status':'还款成功','counterparty':'花呗','item':'花呗自动还款','paid_at':'2026-12-08T08:00:00+08:00'})
+  got=norm(r1,r2,r3)
+  self.assertEqual([o['key'] for o in got],['f3'])
+ def test_merchant_order_refund_resolves_as_negative_refund(self):
+  r=ali('alipay-merchant-work','rf1',{'occurred_at':'2026-12-10 15:00:00','income':'0.00','expense':'250.00','counterparty':'**甲','business_id':'B1','order_id':'O1','type':'交易','raw':{'备注':'订单12345678'}},merchant=True)
+  r[1]['title']='订单12345678'
+  o=norm(r)
+  self.assertEqual(len(o),1)
+  ev,_=R.resolve(o)
+  self.assertEqual((ev[0]['kind'],ev[0]['anchor']['sign']),('refund',-1))
  def test_cash_withdrawal_and_credit_line_repayment_are_internal(self):
   o=norm(row('phone','abc_bank-account','a',{'amount':'-5000.00','occurred':'2019-02-27 12:00:00','title':'现支','raw':'尾号4444 现支 -5000.00'}),
    row('phone','bocom_bank-account','b',{'amount':'-1000.00','occurred':'2022-02-28 12:00:00','title':'携程金融-趣游保理','raw':'携程金融-趣游保理支出1,000.00'}))

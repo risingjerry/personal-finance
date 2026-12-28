@@ -231,6 +231,88 @@ class UITests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn('storage', json.loads(raw))
 
+    def test_debts_endpoint_external_pnl_financed_and_merchant_refund(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as td:
+            ext_path = Path(td) / 'external-pnl.json'
+            ext_path.write_text(json.dumps({
+                'schema': 'pfin.external_pnl.v1',
+                'source_label': '示例真实成本账',
+                'synced_at': '2026-12-28T16:00:00+08:00',
+                'customer_wallet_liability': '100.00',
+                'months': {
+                    '2026-12': {
+                        'days_covered': 28, 'revenue': '2000.00', 'cost': '1400.00',
+                        'goods_cost': '1300.00', 'pay_fee': '50.00', 'referral': '0.00',
+                        'fixed_cost': '50.00', 'refund_loss': '0.00', 'net_profit': '600.00',
+                        'margin_pct': 30.0, 'missing_cost_rev': '0.00',
+                        'channels': [{'key': 'consumer', 'label': 'C端', 'orders': 10, 'revenue': '2000.00', 'cost': '1400.00', 'net_profit': '600.00', 'margin_pct': 30.0}],
+                        'consumer_split': [{'key': 'usdt', 'label': 'USDT', 'orders': 5, 'revenue': '1000.00'}],
+                        'top_products': [], 'daily': [],
+                    }
+                },
+            }), encoding='utf-8')
+            c = _env.isolated(
+                sync={'connectors': {}},
+                external_pnl=str(ext_path),
+                project_roles={'personal/financed': 'financed_purchase', 'personal/debt-repay': 'debt_repay'},
+                debt_plans=[
+                    {
+                        'id': 'plan1', 'name': '测试分期', 'lender': '家人A',
+                        'category': 'family_installment', 'category_label': '家庭分期',
+                        'principal': '2000.00', 'installment_amount': '500.00', 'total_installments': 4,
+                        'start_date': '2026-12-10', 'due_day': 10, 'end_date': '2027-03-10',
+                        'status': 'active', 'match_after': '2026-12-10',
+                        'match_counterparty': '家人A', 'match_amount': '500.00',
+                    }
+                ],
+            )
+            db = connect(c.db)
+            try:
+                db.execute("INSERT INTO documents VALUES ('d1','x','wechat',1)")
+                rows = [
+                    ('m1', 'income', 'business', 'shop', 'r1', '2026-12-01T10:00:00+08:00', 1, '1000.00', 1, 'alipay:work', 'C', 'order', 0, None, None),
+                    ('m2', 'refund', 'business', 'shop', 'r1', '2026-12-02T10:00:00+08:00', 1, '200.00', -1, 'alipay:work', 'C', '订单1', 0, None, None),
+                    ('m3', 'purchase', 'personal', 'financed', 'ov', '2026-12-05T10:00:00+08:00', 1, '2000.00', -1, 'alipay', 'Store', 'Laptop', 0, None, None),
+                    ('m4', 'purchase', 'personal', None, 'r2', '2026-12-06T10:00:00+08:00', 1, '120.00', -1, 'wechat', '咖啡', '杯', 0, None, None),
+                    ('m5', 'internal', 'personal', None, 'r3', '2026-12-08T08:00:00+08:00', 1, '300.00', 0, 'alipay', '花呗', '花呗自动还款', 0, None, None),
+                    ('m6', 'internal', 'personal', None, 'r4', '2026-12-09T10:00:00+08:00', 1, '10000.00', 1, 'bank', '示例小额贷款', '放款', 0, None, None),
+                    ('m7', 'p2p', 'personal', 'debt-repay', 'ov', '2026-12-10T10:00:00+08:00', 1, '500.00', -1, 'wechat', '家人A', '分期1/4', 0, None, None),
+                    ('m8', 'internal', 'personal', None, 'r5', '2026-12-19T10:00:00+08:00', 1, '874.99', -1, 'bank', '示例小额贷款', '代扣', 0, None, '50.00'),
+                ]
+                db.executemany('INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', rows)
+                db.commit()
+            finally:
+                db.close()
+
+            srv = create_server(port=0)
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                base = f'http://127.0.0.1:{srv.server_address[1]}'
+                with urllib.request.urlopen(base + '/api/overview?period=2026-12', timeout=5) as resp:
+                    ov = json.loads(resp.read().decode('utf-8'))
+                with urllib.request.urlopen(base + '/api/debts?period=2026-12', timeout=5) as resp:
+                    deb = json.loads(resp.read().decode('utf-8'))
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+            self.assertEqual(ov['pnl']['core_revenue'], '800.00')
+            self.assertEqual(ov['pnl']['direct_cost'], '0.00')
+            self.assertEqual(ov['pnl']['financed_purchase'], '2000.00')
+            self.assertEqual(ov['pnl']['personal_net_spend'], '170.00')
+            self.assertEqual(ov['pnl']['debt_repaid'], '1674.99')
+            self.assertEqual(ov['external_pnl']['net_profit'], '600.00')
+            self.assertEqual(ov['reconciliation']['delta_rmb_minus_external'], '200.00')
+
+            self.assertEqual(deb['summary']['period_repaid'], '1674.99')
+            self.assertEqual(deb['summary']['total_remaining_debt'], '1500.00')
+            self.assertEqual(deb['plans'][0]['paid_installments'], 1)
+            self.assertEqual(deb['plans'][0]['remaining_amount'], '1500.00')
+            self.assertNotIn('放款', json.dumps(deb['history'], ensure_ascii=False))
+
 
 if __name__ == '__main__':
     unittest.main()

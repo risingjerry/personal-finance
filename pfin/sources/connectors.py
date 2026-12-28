@@ -71,8 +71,9 @@ def _fee_of(text):
 
 def alipay_statement(dataset,p,row,account):
  """Alipay official statement rows (connectors/alipay fetch)."""
- x=p.get('extra') or {}
- if p.get('status')=='交易关闭' and p.get('direction') not in ('in','out'):return None  # closed unpaid order: no money moved
+ x=p.get('extra') or {};status=str(p.get('status') or '')
+ if p.get('direction') not in ('in','out') and (status=='交易关闭' or '失败' in status or '已退回' in status):return None
+ if '还款失败' in status or '提现失败' in status:return None
  at,has=when(p.get('occurred'));item=p.get('title')
  ids={x.get('trade_no'),x.get('merchant_order_no')}
  m=re.search(r'T200P(\d+)',x.get('merchant_order_no') or '')
@@ -87,9 +88,12 @@ def alipay_merchant(dataset,p,row,account):
  """A merchant account's balance ledger (open-platform API); misses payments funded by a bank card."""
  x=p.get('extra') or {};at,has=when(p.get('occurred'));note=p.get('title') or ''
  if not money(p.get('amount')):return None
+ sign={'out':-1,'in':1}.get(p.get('direction'),0)
+ hint=p.get('status')
+ if sign<0 and re.fullmatch(r'订单\d+',note.strip()):hint='商户退款'
  return observation(row,layer='money',role='channel',account=account or 'alipay',at=at,has_time=has,amount=money(p.get('amount')),
-  sign={'out':-1,'in':1}.get(p.get('direction'),0),counterparty=p.get('merchant'),title=note,ids={x.get('business_id'),x.get('order_id')},
-  channel='alipay',evidence='open_api',kind_hint=p.get('status'),fee_of=_fee_of(note),fields={'merchant_order_no':x.get('order_id') or ''})
+  sign=sign,counterparty=p.get('merchant'),title=note,ids={x.get('business_id'),x.get('order_id')},
+  channel='alipay',evidence='open_api',kind_hint=hint,fee_of=_fee_of(note),fields={'merchant_order_no':x.get('order_id') or ''})
 
 
 ACCOUNT_AWARE={'alipay-transaction':alipay_statement,'alipay-merchant-transaction':alipay_merchant}

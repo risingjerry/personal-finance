@@ -78,6 +78,7 @@ const NAV_ITEMS = [
   { key: "overview", label: "财务总览", icon: HouseIcon },
   { key: "personal", label: "个人消费", icon: UserIcon },
   { key: "business", label: "商业账本", icon: BriefcaseIcon },
+  { key: "debts", label: "还债账本", icon: WalletIcon },
   { key: "ledger", label: "流水明细", icon: ListBulletsIcon },
   { key: "invest", label: "投资与健康", icon: HeartbeatIcon },
 ];
@@ -261,7 +262,7 @@ function MetricCard({ label, value, sub, help, delta = null, valueTone = "" }) {
   );
 }
 
-function PnlWaterfallStrip({ pnl, businessOnly = false }) {
+function PnlWaterfallStrip({ pnl, externalPnl = null, businessOnly = false }) {
   if (!pnl) return null;
   const sourcing = Number(pnl.sourcing_cost || 0);
   const ptIn = Number(pnl.pass_through_in || 0);
@@ -270,89 +271,159 @@ function PnlWaterfallStrip({ pnl, businessOnly = false }) {
   const bizNet = Number(pnl.business_net_cash || 0);
   const persInc = Number(pnl.personal_income || 0);
   const finalSav = Number(pnl.final_net_savings || 0);
+  const debtRepaid = Number(pnl.debt_repaid || 0);
+  const cashAfterDebt = Number(pnl.cash_after_debt ?? finalSav);
   const reimb = Number(pnl.reimburse_pending || 0);
+  const financed = Number(pnl.financed_purchase || 0);
+  const hasExt = Boolean(!businessOnly && externalPnl && Number.isFinite(Number(externalPnl.net_profit)));
+  const extNet = hasExt ? Number(externalPnl.net_profit) : 0;
+  const extCashAfterDebt = hasExt
+    ? extNet + ptNet + persInc - Number(pnl.personal_net_spend || 0) - debtRepaid
+    : 0;
+  const diffRmbMinusExt = hasExt ? opProfit - extNet : 0;
 
   return (
     <Card className="surface-card pnl-strip-card">
       <CardContent className="pnl-strip">
         <div className="pnl-flow">
-          <div className="pnl-step">
-            <span className="pnl-step__label">主业实收</span>
-            <strong className="pnl-step__val">{money(pnl.core_revenue)}</strong>
-          </div>
-          <span className="pnl-op" aria-hidden="true">−</span>
-          <div className="pnl-step">
-            <span className="pnl-step__label">直付成本</span>
-            <strong className="pnl-step__val">{money(pnl.direct_cost)}</strong>
-          </div>
-          {sourcing > 0.005 ? (
+          {hasExt ? (
             <>
-              <span className="pnl-op" aria-hidden="true">−</span>
-              <div className="pnl-step">
-                <span className="pnl-step__label">备货/买U</span>
-                <strong className="pnl-step__val">{money(sourcing)}</strong>
+              <div className="pnl-step pnl-step--highlight">
+                <span className="pnl-step__label">
+                  主业真实净赚{externalPnl.margin_pct !== null && externalPnl.margin_pct !== undefined ? ` (${externalPnl.margin_pct}%)` : ""}
+                </span>
+                <strong className={`pnl-step__val ${extNet >= 0 ? "pos-text" : "neg-text"}`}>
+                  {signedMoney(extNet)}
+                </strong>
               </div>
-            </>
-          ) : null}
-          <span className="pnl-op" aria-hidden="true">=</span>
-          <div className="pnl-step pnl-step--highlight">
-            <span className="pnl-step__label">
-              主业净赚{pnl.margin_pct !== null && pnl.margin_pct !== undefined ? ` (${pnl.margin_pct}%)` : ""}
-            </span>
-            <strong className={`pnl-step__val ${opProfit >= 0 ? "pos-text" : "neg-text"}`}>
-              {signedMoney(opProfit)}
-            </strong>
-          </div>
-          {ptIn > 0.005 ? (
-            <>
-              <span className="pnl-op" aria-hidden="true">{ptNet >= 0 ? "+" : "−"}</span>
-              <div className="pnl-step">
-                <span className="pnl-step__label">过手净差</span>
-                <strong className="pnl-step__val">{money(Math.abs(ptNet))}</strong>
-              </div>
-            </>
-          ) : null}
-          {businessOnly ? (
-            ptIn > 0.005 ? (
-              <>
-                <span className="pnl-op" aria-hidden="true">=</span>
-                <div className="pnl-step pnl-step--highlight">
-                  <span className="pnl-step__label">商业现金净额</span>
-                  <strong className={`pnl-step__val ${bizNet >= 0 ? "pos-text" : "neg-text"}`}>
-                    {signedMoney(bizNet)}
-                  </strong>
-                </div>
-              </>
-            ) : null
-          ) : (
-            <>
-              {persInc > 0.005 ? (
+              {ptIn > 0.005 ? (
                 <>
-                  <span className="pnl-op" aria-hidden="true">+</span>
+                  <span className="pnl-op" aria-hidden="true">{ptNet >= 0 ? "+" : "−"}</span>
                   <div className="pnl-step">
-                    <span className="pnl-step__label">个人收入</span>
-                    <strong className="pnl-step__val">{money(persInc)}</strong>
+                    <span className="pnl-step__label">过手净差</span>
+                    <strong className="pnl-step__val">{money(Math.abs(ptNet))}</strong>
                   </div>
                 </>
               ) : null}
               <span className="pnl-op" aria-hidden="true">−</span>
               <div className="pnl-step">
-                <span className="pnl-step__label">个人净消费</span>
+                <span className="pnl-step__label">日常消费</span>
                 <strong className="pnl-step__val">{money(pnl.personal_net_spend)}</strong>
               </div>
+              {debtRepaid > 0.005 ? (
+                <>
+                  <span className="pnl-op" aria-hidden="true">−</span>
+                  <div className="pnl-step">
+                    <span className="pnl-step__label">本期还债</span>
+                    <strong className="pnl-step__val">{money(debtRepaid)}</strong>
+                  </div>
+                </>
+              ) : null}
               <span className="pnl-op" aria-hidden="true">=</span>
               <div className="pnl-step pnl-step--highlight">
-                <span className="pnl-step__label">最终净结余</span>
-                <strong className={`pnl-step__val ${finalSav >= 0 ? "pos-text" : "neg-text"}`}>
-                  {signedMoney(finalSav)}
+                <span className="pnl-step__label">真实自由现金净额</span>
+                <strong className={`pnl-step__val ${extCashAfterDebt >= 0 ? "pos-text" : "neg-text"}`}>
+                  {signedMoney(extCashAfterDebt)}
                 </strong>
               </div>
             </>
+          ) : (
+            <>
+              <div className="pnl-step">
+                <span className="pnl-step__label">主业实收</span>
+                <strong className="pnl-step__val">{money(pnl.core_revenue)}</strong>
+              </div>
+              <span className="pnl-op" aria-hidden="true">−</span>
+              <div className="pnl-step">
+                <span className="pnl-step__label">直付成本</span>
+                <strong className="pnl-step__val">{money(pnl.direct_cost)}</strong>
+              </div>
+              {sourcing > 0.005 ? (
+                <>
+                  <span className="pnl-op" aria-hidden="true">−</span>
+                  <div className="pnl-step">
+                    <span className="pnl-step__label">备货/买U</span>
+                    <strong className="pnl-step__val">{money(sourcing)}</strong>
+                  </div>
+                </>
+              ) : null}
+              <span className="pnl-op" aria-hidden="true">=</span>
+              <div className="pnl-step pnl-step--highlight">
+                <span className="pnl-step__label">
+                  主业净赚{pnl.margin_pct !== null && pnl.margin_pct !== undefined ? ` (${pnl.margin_pct}%)` : ""}
+                </span>
+                <strong className={`pnl-step__val ${opProfit >= 0 ? "pos-text" : "neg-text"}`}>
+                  {signedMoney(opProfit)}
+                </strong>
+              </div>
+              {ptIn > 0.005 ? (
+                <>
+                  <span className="pnl-op" aria-hidden="true">{ptNet >= 0 ? "+" : "−"}</span>
+                  <div className="pnl-step">
+                    <span className="pnl-step__label">过手净差</span>
+                    <strong className="pnl-step__val">{money(Math.abs(ptNet))}</strong>
+                  </div>
+                </>
+              ) : null}
+              {businessOnly ? (
+                ptIn > 0.005 ? (
+                  <>
+                    <span className="pnl-op" aria-hidden="true">=</span>
+                    <div className="pnl-step pnl-step--highlight">
+                      <span className="pnl-step__label">商业现金净额</span>
+                      <strong className={`pnl-step__val ${bizNet >= 0 ? "pos-text" : "neg-text"}`}>
+                        {signedMoney(bizNet)}
+                      </strong>
+                    </div>
+                  </>
+                ) : null
+              ) : (
+                <>
+                  {persInc > 0.005 ? (
+                    <>
+                      <span className="pnl-op" aria-hidden="true">+</span>
+                      <div className="pnl-step">
+                        <span className="pnl-step__label">个人收入</span>
+                        <strong className="pnl-step__val">{money(persInc)}</strong>
+                      </div>
+                    </>
+                  ) : null}
+                  <span className="pnl-op" aria-hidden="true">−</span>
+                  <div className="pnl-step">
+                    <span className="pnl-step__label">日常消费</span>
+                    <strong className="pnl-step__val">{money(pnl.personal_net_spend)}</strong>
+                  </div>
+                  {debtRepaid > 0.005 ? (
+                    <>
+                      <span className="pnl-op" aria-hidden="true">−</span>
+                      <div className="pnl-step">
+                        <span className="pnl-step__label">本期还债</span>
+                        <strong className="pnl-step__val">{money(debtRepaid)}</strong>
+                      </div>
+                    </>
+                  ) : null}
+                  <span className="pnl-op" aria-hidden="true">=</span>
+                  <div className="pnl-step pnl-step--highlight">
+                    <span className="pnl-step__label">账面现金净额</span>
+                    <strong className={`pnl-step__val ${cashAfterDebt >= 0 ? "pos-text" : "neg-text"}`}>
+                      {signedMoney(cashAfterDebt)}
+                    </strong>
+                  </div>
+                </>
+              )}
+            </>
           )}
         </div>
-        {sourcing > 0.005 || reimb > 0.005 ? (
+        {hasExt || sourcing > 0.005 || reimb > 0.005 || financed > 0.005 ? (
           <div className="pnl-note">
-            {sourcing > 0.005 ? <span>注：备货/买 U 按全额现金流出计入成本，交易所或上游账户里剩余未花完的余额属于额外库存资产。</span> : null}
+            {hasExt ? (
+              <span>
+                口径对账：人民币账面净赚 {signedMoney(opProfit)}，业务后台含 USDT 真实利润 {signedMoney(extNet)}（差额 {signedMoney(diffRmbMinusExt)}，主要源于直收 USDT 付上游成本未走人民币账本）；客户未消费钱包余额 {money(externalPnl.customer_wallet_liability)}。
+              </span>
+            ) : sourcing > 0.005 ? (
+              <span>注：备货/买 U 按全额现金流出计入成本，交易所或上游账户里剩余未花完的余额属于额外库存资产。</span>
+            ) : null}
+            {!businessOnly && financed > 0.005 ? <span>分期大额购置 {money(financed)} 已拆出当月日常消费，仅按月还款计入还债现金流出。</span> : null}
             {!businessOnly && reimb > 0.005 ? <span>待报销垫付 {money(reimb)} 未计入个人净消费。</span> : null}
           </div>
         ) : null}
@@ -1246,6 +1317,367 @@ function ExchangeCard({ name, data }) {
   );
 }
 
+function ExternalPnlCard({ externalPnl, rmbOperatingProfit = null }) {
+  if (!externalPnl) return null;
+  const net = Number(externalPnl.net_profit || 0);
+  const diff = rmbOperatingProfit !== null ? Number(rmbOperatingProfit) - net : null;
+  const syncedText = externalPnl.synced_at ? externalPnl.synced_at.replace("T", " ").slice(0, 16) : "";
+  const costBreakdown = [
+    ["货品进货", externalPnl.goods_cost],
+    ["支付手续费", externalPnl.pay_fee],
+    ["固定基建", externalPnl.fixed_cost],
+    ["邀请返利", externalPnl.referral],
+    ["退款损失", externalPnl.refund_loss],
+  ].filter(([, v]) => Math.abs(Number(v || 0)) >= 0.01);
+
+  return (
+    <Card className="surface-card ext-pnl-card">
+      <CardHeader className="section-header">
+        <div>
+          <CardTitle className="ext-pnl-title">
+            <span>{externalPnl.source_label || "业务后台真实成本账"}</span>
+            <Badge variant="secondary" className="ext-badge">已打通 · 含 USDT 与代理</Badge>
+          </CardTitle>
+          <CardDescription>
+            覆盖 {externalPnl.covered_months?.join(" / ")}（{externalPnl.days_covered} 天）
+            {syncedText ? ` · 同步于 ${syncedText}` : ""}
+            {Number(externalPnl.missing_cost_rev || 0) > 0 ? ` · 缺成本未计入 ${money(externalPnl.missing_cost_rev)}` : " · 缺成本 ¥0.00"}
+          </CardDescription>
+        </div>
+        <div className="ext-pnl-hero">
+          <strong className={net >= 0 ? "pos-text" : "neg-text"}>{signedMoney(net)}</strong>
+          <span>
+            净利率 {externalPnl.margin_pct !== null && externalPnl.margin_pct !== undefined ? `${externalPnl.margin_pct}%` : "—"}
+            {diff !== null ? ` · 较人民币账面 ${signedMoney(-diff)}` : ""}
+          </span>
+        </div>
+      </CardHeader>
+      <CardContent>
+        <div className="ext-cost-pills">
+          <span className="ext-pill"><strong>营收</strong> {money(externalPnl.revenue)}</span>
+          <span className="ext-pill"><strong>总成本</strong> {money(externalPnl.cost)}</span>
+          {costBreakdown.map(([lbl, val]) => (
+            <span key={lbl} className="ext-pill ext-pill--muted">{lbl} {money(val)}</span>
+          ))}
+          <span className="ext-pill ext-pill--warn">客户未消费钱包 {money(externalPnl.customer_wallet_liability)}</span>
+        </div>
+
+        <div className="split-2 ext-pnl-grid">
+          <div className="ext-subbox">
+            <div className="ext-subbox__head">渠道与收款构成</div>
+            <Table className="compact-table">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>渠道</TableHead>
+                  <TableHead className="num">件数</TableHead>
+                  <TableHead className="num">营收</TableHead>
+                  <TableHead className="num">成本</TableHead>
+                  <TableHead className="num">净赚</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(externalPnl.channels || []).map((ch) => (
+                  <TableRow key={ch.key}>
+                    <TableCell className="font-medium">{ch.label}</TableCell>
+                    <TableCell className="num">{ch.orders}</TableCell>
+                    <TableCell className="num">{money(ch.revenue)}</TableCell>
+                    <TableCell className="num">{money(ch.cost)}</TableCell>
+                    <TableCell className={`num ${Number(ch.net_profit) >= 0 ? "pos-text" : "neg-text"}`}>
+                      {signedMoney(ch.net_profit)}
+                      {ch.margin_pct !== null && ch.margin_pct !== undefined ? <small className="ext-margin"> {ch.margin_pct}%</small> : null}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+            {(externalPnl.consumer_split || []).length > 0 ? (
+              <div className="ext-split-row">
+                {externalPnl.consumer_split.map((sp) => (
+                  <span key={sp.key} className="ext-split-chip">
+                    {sp.label} · {money(sp.revenue)} <small>({sp.orders}件)</small>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </div>
+
+          <div className="ext-subbox">
+            <div className="ext-subbox__head">毛利贡献 Top 商品</div>
+            <Table className="compact-table">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>商品</TableHead>
+                  <TableHead className="num">件数</TableHead>
+                  <TableHead className="num">营收</TableHead>
+                  <TableHead className="num">毛利</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(externalPnl.top_products || []).slice(0, 6).map((pr) => (
+                  <TableRow key={pr.product}>
+                    <TableCell className="ext-prod-name" title={pr.product}>{pr.product}</TableCell>
+                    <TableCell className="num">{pr.orders}</TableCell>
+                    <TableCell className="num">{money(pr.revenue)}</TableCell>
+                    <TableCell className={`num ${Number(pr.gross_profit) >= 0 ? "pos-text" : "neg-text"}`}>
+                      {signedMoney(pr.gross_profit)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function DebtsView({ period, onOpenEvent }) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [chFilter, setChFilter] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setError("");
+    fetchJson(`/api/debts?period=${encodeURIComponent(period)}`)
+      .then((res) => { if (alive) setData(res); })
+      .catch((err) => { if (alive) setError(`读取还债账本失败：${err.message}`); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [period]);
+
+  if (error) {
+    return (
+      <Card className="surface-card" style={{ borderColor: "var(--danger)" }}>
+        <CardContent style={{ padding: 14, color: "var(--danger)", fontSize: 13 }}>{error}</CardContent>
+      </Card>
+    );
+  }
+  if (!data && loading) {
+    return (
+      <div className="metrics-grid">
+        {[1, 2, 3, 4].map((n) => <Skeleton key={n} className="h-[108px] w-full rounded-xl" />)}
+      </div>
+    );
+  }
+  if (!data) return null;
+
+  const s = data.summary || {};
+  const plans = data.plans || [];
+  const channels = data.channels || [];
+  const history = (data.history || []).filter((h) => !chFilter || h.channel_key === chFilter);
+  const maxCh = Math.max(1, ...channels.map((c) => Number(c.amount || 0)));
+  const monthlySeries = (data.monthly_series || []).map((m) => ({
+    month: m.month.slice(2),
+    total: Number(m.total || 0),
+  }));
+
+  return (
+    <div className="view-enter" key={`debts-${period}`}>
+      <section className="metrics-grid">
+        <MetricCard
+          label="当前待还分期余额"
+          value={money(s.total_remaining_debt)}
+          valueTone={Number(s.total_remaining_debt || 0) > 0 ? "neg" : "pos"}
+          sub={`${s.active_plans_count || 0} 笔进行中分期/借款`}
+          help="按已配置的分期与借款计划，自动匹配账本真实还款记录扣除后的剩余金额"
+        />
+        <MetricCard
+          label="每月固定还债"
+          value={money(s.monthly_fixed_repayment)}
+          sub="含家庭分期、消费贷与约定分次还款"
+          help="进行中各期固定还款额合计（不含信用卡/花呗等滚动消费）"
+        />
+        <MetricCard
+          label="本期实际已还债"
+          value={money(s.period_repaid)}
+          sub={`${periodLabel(data.selected)} · 含信用账单与分期还款`}
+          help="仅统计真实成功的还款流出，已剔除所有「还款失败」记录与放款入账"
+        />
+        <MetricCard
+          label="本年累计已还"
+          value={money(s.ytd_repaid)}
+          sub={`历史累计（含早年房贷）${money(s.all_time_repaid)}`}
+          help="本自然年内所有信用卡、花呗、白条/金条、月付、拿去花、小贷与家庭分期还款合计"
+        />
+      </section>
+
+      {plans.length > 0 ? (
+        <section className="debt-plans-grid">
+          {plans.map((pl) => {
+            const settled = pl.status === "settled";
+            return (
+              <Card className={`surface-card debt-plan-card ${settled ? "debt-plan-card--settled" : ""}`} key={pl.id}>
+                <CardHeader className="debt-plan-head">
+                  <div>
+                    <CardTitle className="debt-plan-title">{pl.name}</CardTitle>
+                    <CardDescription>{pl.lender}</CardDescription>
+                  </div>
+                  <span className={`book-badge ${settled ? "book-badge--pos" : "book-badge--warn"}`}>
+                    {settled ? "已结清" : `${pl.paid_installments}/${pl.total_installments} 期`}
+                  </span>
+                </CardHeader>
+                <CardContent className="debt-plan-body">
+                  <div className="debt-plan-nums">
+                    <div>
+                      <span className="debt-mini-lbl">{settled ? "已结清金额" : "剩余待还"}</span>
+                      <strong className={settled ? "pos-text" : "debt-rem-val"}>
+                        {settled ? money(pl.paid_amount) : money(pl.remaining_amount)}
+                      </strong>
+                    </div>
+                    <div className="debt-plan-meta">
+                      {!settled && Number(pl.installment_amount || 0) > 0 ? <span>每期 {money(pl.installment_amount)}</span> : null}
+                      {!settled && pl.next_due_date ? <span>下次 {pl.next_due_date}</span> : null}
+                      {settled && pl.end_date ? <span>结清于 {pl.end_date}</span> : null}
+                    </div>
+                  </div>
+                  <div className="debt-progress" aria-label={`进度 ${pl.progress_pct}%`}>
+                    <i style={{ width: `${Math.min(100, pl.progress_pct)}%` }} className={settled ? "settled" : ""} />
+                  </div>
+                  <div className="debt-plan-foot">
+                    <span>已还 {money(pl.paid_amount)} / 本金 {money(pl.principal)}</span>
+                    <span>{pl.progress_pct}%</span>
+                  </div>
+                  {pl.note ? <p className="debt-plan-note">{pl.note}</p> : null}
+                </CardContent>
+              </Card>
+            );
+          })}
+        </section>
+      ) : null}
+
+      <section className="split-2">
+        <Card className="surface-card">
+          <CardHeader className="section-header">
+            <div>
+              <CardTitle>渠道还款汇总</CardTitle>
+              <CardDescription>{periodLabel(data.selected)} · 点击筛选下方历史流水</CardDescription>
+            </div>
+            {chFilter ? (
+              <Button variant="ghost" size="sm" style={{ height: 24, fontSize: 11.5 }} onClick={() => setChFilter("")}>
+                清除筛选
+              </Button>
+            ) : null}
+          </CardHeader>
+          <CardContent>
+            {channels.length === 0 ? (
+              <div className="empty-state">当前周期无还款记录</div>
+            ) : (
+              <div className="cat-list">
+                {channels.map((ch) => {
+                  const pct = Math.max(2, (Number(ch.amount || 0) / maxCh) * 100);
+                  const active = chFilter === ch.key;
+                  return (
+                    <button
+                      type="button"
+                      key={ch.key}
+                      className={`cat-row debt-ch-row ${active ? "active" : ""}`}
+                      onClick={() => setChFilter((cur) => (cur === ch.key ? "" : ch.key))}
+                    >
+                      <span className="cat-name">{ch.label}</span>
+                      <span className="cat-track">
+                        <span className="cat-fill cat-fill--warn" style={{ width: `${pct.toFixed(1)}%` }} />
+                      </span>
+                      <span className="cat-share">{ch.count}笔</span>
+                      <span className="cat-val">{money(ch.amount)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="surface-card">
+          <CardHeader className="section-header">
+            <div>
+              <CardTitle>月度还款趋势</CardTitle>
+              <CardDescription>近 12 个月实际还款现金流出</CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent>
+            {monthlySeries.length === 0 ? (
+              <div className="empty-state">暂无月度趋势</div>
+            ) : (
+              <ChartContainer config={{ total: { label: "还款金额", color: "var(--warning)" } }} className="pfin-chart--cat">
+                <BarChart data={monthlySeries} margin={{ top: 8, right: 8, left: 0, bottom: 2 }}>
+                  <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="var(--hairline)" />
+                  <XAxis dataKey="month" tickLine={false} axisLine={false} fontSize={11} />
+                  <YAxis tickLine={false} axisLine={false} width={44} fontSize={11} tickFormatter={moneyShort} />
+                  <ChartTooltip
+                    cursor={{ fill: "rgba(217, 119, 6, 0.06)" }}
+                    content={
+                      <ChartTooltipContent
+                        formatter={(v) => (
+                          <div className="tooltip-row">
+                            <span>还款合计</span>
+                            <strong>{money(v)}</strong>
+                          </div>
+                        )}
+                      />
+                    }
+                  />
+                  <Bar dataKey="total" fill="var(--warning)" radius={[4, 4, 0, 0]} maxBarSize={28} animationDuration={320} />
+                </BarChart>
+              </ChartContainer>
+            )}
+          </CardContent>
+        </Card>
+      </section>
+
+      <Card className="surface-card">
+        <CardHeader className="section-header">
+          <div>
+            <CardTitle>还款历史明细</CardTitle>
+            <CardDescription>
+              {chFilter ? `已筛选：${channels.find((c) => c.key === chFilter)?.label || chFilter} · ` : ""}
+              共 {history.length} 笔真实成功还款 · 点击任意行查看银行/平台凭证
+            </CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent style={{ padding: 0 }}>
+          {history.length === 0 ? (
+            <div className="empty-state">暂无还款流水</div>
+          ) : (
+            <div className="table-wrap">
+              <Table className="compact-table">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>日期</TableHead>
+                    <TableHead>渠道</TableHead>
+                    <TableHead>对方 / 说明</TableHead>
+                    <TableHead>账户</TableHead>
+                    <TableHead className="num">利息</TableHead>
+                    <TableHead className="num">还款金额</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {history.map((h) => (
+                    <TableRow key={h.id} className="clickable-row" onClick={() => onOpenEvent({ ...h, sign: -1 })}>
+                      <TableCell className="mono">{String(h.occurred || "").slice(0, 10)}</TableCell>
+                      <TableCell><span className="book-badge">{h.channel_label}</span></TableCell>
+                      <TableCell>
+                        <div className="row-main">{h.counterparty || "(未命名)"}</div>
+                        {h.title && h.title !== h.counterparty ? <div className="row-sub">{h.title}</div> : null}
+                      </TableCell>
+                      <TableCell className="mono">{h.account}</TableCell>
+                      <TableCell className="num">{h.interest ? money(h.interest) : <span className="zero-dash">—</span>}</TableCell>
+                      <TableCell className="num neg-text">-{money(h.amount)}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
 export function App() {
   const [nav, setNav] = useState("overview");
   const [period, setPeriod] = useState("latest");
@@ -1326,7 +1758,7 @@ export function App() {
   const pnl = overview?.pnl || {};
   const pp = overview?.prev_pnl || null;
   const latestMonth = overview?.months?.[0] || "";
-  const effectivePeriod = overview?.selected || period;
+  const effectivePeriod = period === "latest" ? (overview?.selected || "latest") : period;
   const projectLabels = overview?.project_labels || {};
   const pageTitle = NAV_ITEMS.find((i) => i.key === nav)?.label || "财务总览";
   const storage = healthData?.storage || overview?.health_summary?.storage;
@@ -1335,9 +1767,17 @@ export function App() {
   const isBusy = loading || metaLoading;
   const opProfitNum = Number(pnl.operating_profit || 0);
   const finalSavNum = Number(pnl.final_net_savings || 0);
+  const debtRepaidNum = Number(pnl.debt_repaid || 0);
+  const financedNum = Number(pnl.financed_purchase || 0);
   const ptInNum = Number(pnl.pass_through_in || 0);
   const sourcingNum = Number(pnl.sourcing_cost || 0);
   const reimbNum = Number(pnl.reimburse_pending || 0);
+  const extPnl = overview?.external_pnl || null;
+  const extNetNum = extPnl ? Number(extPnl.net_profit || 0) : 0;
+  const extCashAfterDebt = extPnl
+    ? extNetNum + Number(pnl.pass_through_net || 0) + Number(pnl.personal_income || 0) - Number(pnl.personal_net_spend || 0) - debtRepaidNum
+    : Number(pnl.cash_after_debt ?? finalSavNum);
+  const debtSummary = overview?.debt_summary || null;
 
   const personalBarData = useMemo(() => {
     const list = overview?.personal_categories || [];
@@ -1420,38 +1860,49 @@ export function App() {
             {overview && nav === "overview" ? (
               <div className="view-enter" key="overview">
                 <section className="metrics-grid">
+                  {extPnl ? (
+                    <MetricCard
+                      label="主业真实净赚（已打通后台）"
+                      value={signedMoney(extPnl.net_profit)}
+                      valueTone={extNetNum > 0.005 ? "pos" : extNetNum < -0.005 ? "neg" : ""}
+                      sub={`营收 ${money(extPnl.revenue)} · 净利率 ${extPnl.margin_pct ?? "—"}%`}
+                      help={`已打通业务后台真实成本账（含 USDT 与代理站）；人民币账面净赚为 ${signedMoney(pnl.operating_profit)}`}
+                    />
+                  ) : (
+                    <MetricCard
+                      label="生意净赚（主业净利润）"
+                      value={signedMoney(pnl.operating_profit)}
+                      valueTone={opProfitNum > 0.005 ? "pos" : opProfitNum < -0.005 ? "neg" : ""}
+                      sub={`${pnl.margin_pct !== null && pnl.margin_pct !== undefined ? `净利率 ${pnl.margin_pct}%` : "净利率 —"}${ptInNum > 0.005 ? ` · 含过手净差 ${signedMoney(pnl.business_net_cash)}` : ""}`}
+                      help="主业实收减去直付成本与备货/买 U 资金池净流出；不含过手代办项与本人自转"
+                      delta={pp ? momDelta(pnl.operating_profit, pp.operating_profit, true) : null}
+                    />
+                  )}
                   <MetricCard
-                    label="生意净赚（主业净利润）"
-                    value={signedMoney(pnl.operating_profit)}
-                    valueTone={opProfitNum > 0.005 ? "pos" : opProfitNum < -0.005 ? "neg" : ""}
-                    sub={`${pnl.margin_pct !== null && pnl.margin_pct !== undefined ? `净利率 ${pnl.margin_pct}%` : "净利率 —"}${ptInNum > 0.005 ? ` · 含过手净差 ${signedMoney(pnl.business_net_cash)}` : ""}`}
-                    help="主业实收减去直付成本与备货/买 U 资金池净流出；不含过手代办项与本人自转"
-                    delta={pp ? momDelta(pnl.operating_profit, pp.operating_profit, true) : null}
+                    label="日常个人消费"
+                    value={money(pnl.personal_net_spend)}
+                    sub={financedNum > 0.005 ? `已拆出分期购置 ${money(financedNum)}` : reimbNum > 0.005 ? `不含待报销 ${money(reimbNum)}` : "生活、医疗与旅行支出"}
+                    help="仅统计当期真实生活与消费支出；分期购置资产已拆出，改按每月实际还款额计入「本期还债」"
+                    delta={pp ? momDelta(pnl.personal_net_spend, pp.personal_net_spend, false) : null}
                   />
+                  <div className="metric-click-wrap" role="button" tabIndex={0} onClick={() => setNav("debts")} onKeyDown={(e) => { if (e.key === "Enter") setNav("debts"); }}>
+                    <MetricCard
+                      label="本期还债流出"
+                      value={money(debtRepaidNum)}
+                      valueTone={debtRepaidNum > 0.005 ? "neg" : ""}
+                      sub={debtSummary && Number(debtSummary.total_remaining_debt || 0) > 0 ? `待还分期 ${money(debtSummary.total_remaining_debt)} · 点击查明细` : "信用卡/花呗/白条/小贷/分期"}
+                      help="本期真实成功偿还的信用卡、花呗、白条/金条、小贷与家庭分期现金流出（点击进入还债账本）"
+                    />
+                  </div>
                   <MetricCard
-                    label="生意实收（主业营收）"
-                    value={money(pnl.core_revenue)}
-                    sub={ptInNum > 0.005 ? `已剔除过手代办 ${money(pnl.pass_through_in)}` : "全部主营业务现金实收"}
-                    help="所有主营业务项目收款、商业转账收款与退款回流，已剔除过手代办项"
-                    delta={pp ? momDelta(pnl.core_revenue, pp.core_revenue, true) : null}
-                  />
-                  <MetricCard
-                    label="生意总成本（进货+运营）"
-                    value={money(pnl.total_cost)}
-                    sub={sourcingNum > 0.005 ? `直付 ${money(pnl.direct_cost)} + 备货/买U ${money(pnl.sourcing_cost)}` : "采购 + 运营 + 手续费"}
-                    help="包含全部人民币直付成本、手续费与备货/买 U 净流出"
-                    delta={pp ? momDelta(pnl.total_cost, pp.total_cost, false) : null}
-                  />
-                  <MetricCard
-                    label="最终净结余（落袋）"
-                    value={signedMoney(pnl.final_net_savings)}
-                    valueTone={finalSavNum > 0.005 ? "pos" : finalSavNum < -0.005 ? "neg" : ""}
-                    sub={`个人净消费 ${money(pnl.personal_net_spend)}${reimbNum > 0.005 ? ` · 待报销 ${money(reimbNum)}` : ""}`}
-                    help="商业现金净额 + 个人收入 − 个人净消费（不含待报销垫付）"
-                    delta={pp ? momDelta(pnl.final_net_savings, pp.final_net_savings, true) : null}
+                    label="真实自由现金净额"
+                    value={signedMoney(extCashAfterDebt)}
+                    valueTone={extCashAfterDebt > 0.005 ? "pos" : extCashAfterDebt < -0.005 ? "neg" : ""}
+                    sub={extPnl ? `含未消费客户钱包 ${money(extPnl.customer_wallet_liability)}` : `扣还债前结余 ${signedMoney(finalSavNum)}`}
+                    help="主业净赚 + 过手净差 + 个人收入 − 日常消费 − 本期还债"
                   />
                 </section>
-                <PnlWaterfallStrip pnl={pnl} />
+                <PnlWaterfallStrip pnl={pnl} externalPnl={extPnl} />
                 <section className="insight-grid">
                   <TrendChart overview={overview} mode={trendMode} onModeChange={setTrendMode} />
                   <ActionPanel actions={overview.actions} onAction={(a) => setNav(a.tab || "invest")} />
@@ -1568,6 +2019,7 @@ export function App() {
                     help="代办/过手项目净差额（单独列示不扭曲主业营收）与本人账户间划转"
                   />
                 </section>
+                <ExternalPnlCard externalPnl={extPnl} rmbOperatingProfit={pnl.operating_profit} />
                 <PnlWaterfallStrip pnl={pnl} businessOnly />
                 <BusinessProjectsTable
                   projects={overview.business_projects}
@@ -1583,6 +2035,10 @@ export function App() {
                   onOpenEvent={setSelectedEvent}
                 />
               </div>
+            ) : null}
+
+            {nav === "debts" ? (
+              <DebtsView period={effectivePeriod} onOpenEvent={setSelectedEvent} />
             ) : null}
 
             {nav === "ledger" ? (
