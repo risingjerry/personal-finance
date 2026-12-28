@@ -4,20 +4,38 @@ from __future__ import annotations
 import collections
 import datetime as dt
 import json
+import mimetypes
 import re
 import sqlite3
+import threading
 import urllib.parse
 import webbrowser
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from . import health, invest
 from .config import cfg
 from .store import connect
 
+DIST_DIR = Path(__file__).resolve().parent / 'ui_dist'
+MIME_TYPES = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.mjs': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.ico': 'image/x-icon',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2',
+}
+
 CATEGORIES = [
     ('医疗健康', re.compile(r'医院|附一院|附二院|院区|门诊|药房|诊所|口腔|体检|医保|就医|诊费|挂号|医疗')),
-    ('餐饮美食', re.compile(r'美团|饿了么|瑞幸|星巴克|肯德基|麦当劳|必胜客|餐饮|餐厅|火锅|烧烤|串串|奶茶|咖啡|蛋糕|烘焙|盒马|山姆|超市|便利店|菜|美食|面馆|饭|茶')),
+    ('餐饮美食', re.compile(r'美团|饿了么|瑞幸|luckin|starbucks|coffee|星巴克|肯德基|kfc|麦当劳|mcdonald|必胜客|餐饮|餐厅|火锅|烧烤|串串|奶茶|咖啡|蛋糕|烘焙|盒马|山姆|超市|便利店|菜|美食|面馆|饭|茶', re.I)),
     ('出行交通', re.compile(r'滴滴|高德|携程|12306|铁路|航空|机票|酒店|宾馆|民宿|地铁|公交|停车|加油|充电|高速|打车|出行')),
     ('数码与AI', re.compile(r'apple|苹果|腾讯云|阿里云|火山引擎|深度求索|deepseek|openai|claude|cursor|github|cloudflare|域名|服务器|vpn|wps|会员|软件|vip|\bai\b', re.I)),
     ('网购日用', re.compile(r'淘宝|天猫|京东|拼多多|闲鱼|得物|唯品会|迪卡侬|泡泡玛特|快递|顺丰|邮政|百货|商城')),
@@ -69,12 +87,49 @@ def _months(db: sqlite3.Connection) -> list[str]:
     ).fetchall() if r[0]]
 
 
+_HEALTH_LOCK = threading.Lock()
+_HEALTH_CACHE: dict[str, object] = {'key': None, 'data': None}
+
+
+def _stat_sig(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _cached_health(fresh: bool = False) -> dict:
+    c = cfg()
+    key = (
+        str(c.db),
+        _stat_sig(c.db),
+        _stat_sig(c.home / 'sync-state.json'),
+        _stat_sig(c.home / 'config.json'),
+        _stat_sig(c.home / 'rules.json'),
+    )
+    if not fresh:
+        with _HEALTH_LOCK:
+            if _HEALTH_CACHE['key'] == key and _HEALTH_CACHE['data'] is not None:
+                return _HEALTH_CACHE['data']  # type: ignore[return-value]
+    data = health.assess()
+    with _HEALTH_LOCK:
+        _HEALTH_CACHE['key'] = key
+        _HEALTH_CACHE['data'] = data
+    return data
+
+
+def _prev_month(ym: str) -> str:
+    y, m = map(int, ym.split('-'))
+    return f'{y - 1}-12' if m == 1 else f'{y}-{m - 1:02d}'
+
+
 def overview_data(period: str = '6m') -> dict:
     c = cfg()
     if not c.db.is_file():
         return {
-            'selected': period, 'months': [], 'kpis': {}, 'monthly': [],
-            'personal_categories': [], 'business_projects': [],
+            'selected': period, 'months': [], 'kpis': {}, 'prev_kpis': None, 'monthly': [], 'daily': [],
+            'actions': [], 'personal_categories': [], 'business_projects': [],
             'top_merchants': [], 'confirm_book_for': [], 'health_summary': {'ok': False, 'issues': 0, 'stale_ledgers': []},
         }
     db = connect(c.db, readonly=True)
@@ -93,6 +148,9 @@ def overview_data(period: str = '6m') -> dict:
         biz_proj: dict[str, dict[str, Decimal]] = collections.defaultdict(lambda: collections.defaultdict(Decimal))
         merchants: dict[str, list] = collections.defaultdict(lambda: [Decimal(0), 0])
         confirm: dict[str, dict] = {}
+        daily_map: dict[str, dict[str, Decimal]] = {}
+
+        is_single_month = bool(re.fullmatch(r'\d{4}-\d{2}', (period or '').strip()))
 
         rows = db.execute(
             f"""SELECT e.kind, e.book, e.project, e.book_by, e.occurred, e.amount, e.sign,
@@ -113,6 +171,18 @@ def overview_data(period: str = '6m') -> dict:
             bk = book + (f'/{proj}' if proj else '')
             cp = r['counterparty'] or '(未命名)'
             is_biz = book.startswith('business')
+            occ = str(r['occurred'] or '')
+
+            if is_single_month and len(occ) >= 10:
+                dk = occ[5:10]
+                dm = daily_map.setdefault(dk, {
+                    'personal_income': Decimal(0), 'personal_expense': Decimal(0),
+                    'business_income': Decimal(0), 'business_expense': Decimal(0),
+                })
+                if kind == 'income' and sign > 0:
+                    dm['business_income' if is_biz else 'personal_income'] += net_amt
+                elif kind == 'purchase' and sign < 0:
+                    dm['business_expense' if is_biz else 'personal_expense'] += net_amt
 
             if is_biz:
                 d = biz_proj[bk]
@@ -160,23 +230,46 @@ def overview_data(period: str = '6m') -> dict:
                 item = confirm.setdefault(cp, {'counterparty': cp, 'count': 0, 'amount': Decimal(0), 'last_at': '', 'sample': ''})
                 item['count'] += 1
                 item['amount'] += net_amt
-                occ = str(r['occurred'] or '')[:10]
-                if occ >= item['last_at']:
-                    item['last_at'] = occ
+                day = occ[:10]
+                if day >= item['last_at']:
+                    item['last_at'] = day
                     item['sample'] = str(r['title'] or '')[:80]
 
-        # Last 12 months trend series (always chronological asc)
-        last12 = list(reversed(months[:12]))
+        prev_kpis = None
+        if is_single_month:
+            pm = _prev_month(period.strip())
+            pk = {
+                'personal_income': Decimal(0), 'personal_expense': Decimal(0),
+                'business_income': Decimal(0), 'business_expense': Decimal(0),
+            }
+            has_prev = False
+            for r in db.execute(
+                "SELECT book, kind, sign, amount, interest FROM events WHERE refunded=0 AND substr(occurred,1,7)=?",
+                (pm,),
+            ):
+                has_prev = True
+                amt = _dec(r['amount']) - _dec(r['interest'])
+                is_biz = (r['book'] or '').startswith('business')
+                if r['kind'] == 'income' and (r['sign'] or 0) > 0:
+                    pk['business_income' if is_biz else 'personal_income'] += amt
+                elif r['kind'] == 'purchase' and (r['sign'] or 0) < 0:
+                    pk['business_expense' if is_biz else 'personal_expense'] += amt
+            if has_prev:
+                prev_kpis = {**{k: _fmt(v) for k, v in pk.items()}, 'month': pm}
+
+        # Trend series: latest 6 months for '6m' view, else latest 12 months (chronological asc)
+        trend_limit = 6 if (period or '6m').strip() == '6m' else 12
+        trend_months = list(reversed(months[:trend_limit]))
         monthly_map = {m: {
             'month': m, 'personal_income': Decimal(0), 'personal_expense': Decimal(0),
             'business_income': Decimal(0), 'business_expense': Decimal(0),
-        } for m in last12}
-        if last12:
-            ph = ','.join('?' * len(last12))
+        } for m in trend_months}
+        if trend_months:
+            ph = ','.join('?' * len(trend_months))
             for r in db.execute(
                 f"""SELECT substr(occurred,1,7) AS ym, book, kind, sign, amount, interest
                     FROM events WHERE refunded=0 AND substr(occurred,1,7) IN ({ph})""",
-                tuple(last12),
+                tuple(trend_months),
             ):
                 m = monthly_map.get(r['ym'])
                 if not m:
@@ -190,12 +283,58 @@ def overview_data(period: str = '6m') -> dict:
     finally:
         db.close()
 
-    h = health.assess()
+    h = _cached_health()
+    stale_ledgers = [i['key'] for i in h['issues'] if i['code'] == 'ledger_stale']
+    wx_gaps = [i for i in h['issues'] if i['code'] == 'wechat_gap']
+    login_issues = [i['key'] for i in h['issues'] if i['code'] == 'needs_login']
+    actions = []
+    if unclassified_n:
+        actions.append({
+            'key': 'unclassified',
+            'tone': 'warning',
+            'title': f'{unclassified_n} 笔账目待确认归属',
+            'description': f'当前周期合计 ¥{kpi["unclassified_amount"]:,.2f}，可生成规则归位',
+            'count': unclassified_n,
+            'tab': 'invest',
+        })
+    if stale_ledgers:
+        actions.append({
+            'key': 'stale_ledgers',
+            'tone': 'danger',
+            'title': f'{len(stale_ledgers)} 个核心账单待月结更新',
+            'description': '、'.join(stale_ledgers[:4]) + (' 等' if len(stale_ledgers) > 4 else ''),
+            'count': len(stale_ledgers),
+            'tab': 'invest',
+        })
+    if wx_gaps:
+        actions.append({
+            'key': 'wechat_gap',
+            'tone': 'warning',
+            'title': '微信日报存在未解释差异',
+            'description': wx_gaps[0]['detail'],
+            'count': len(wx_gaps),
+            'tab': 'invest',
+        })
+    if login_issues:
+        actions.append({
+            'key': 'needs_login',
+            'tone': 'danger',
+            'title': f'{len(login_issues)} 个连接器需要重登',
+            'description': '、'.join(login_issues[:4]),
+            'count': len(login_issues),
+            'tab': 'invest',
+        })
     return {
         'selected': period,
         'months': months,
         'kpis': {**{k: _fmt(v) for k, v in kpi.items()}, 'unclassified_count': unclassified_n},
-        'monthly': [{k: (v if k == 'month' else _fmt(v)) for k, v in monthly_map[m].items()} for m in last12],
+        'prev_kpis': prev_kpis,
+        'monthly': [{k: (v if k == 'month' else _fmt(v)) for k, v in monthly_map[m].items()} for m in trend_months],
+        'daily': [
+            {'day': dk, **{k: _fmt(v) for k, v in daily_map[dk].items()}}
+            for dk in sorted(daily_map)
+        ],
+        'actions': actions,
         'personal_categories': [
             {'category': k, 'amount': _fmt(v[0]), 'count': v[1]}
             for k, v in sorted(cat_totals.items(), key=lambda kv: kv[1][0], reverse=True)
@@ -224,7 +363,7 @@ def overview_data(period: str = '6m') -> dict:
         'health_summary': {
             'ok': h['ok'],
             'issues': len(h['issues']),
-            'stale_ledgers': [i['key'] for i in h['issues'] if i['code'] == 'ledger_stale'],
+            'stale_ledgers': stale_ledgers,
             'storage': h['storage'],
         },
     }
@@ -245,7 +384,7 @@ def _detail_summary(payload_str: str) -> dict | None:
 
 
 def events_data(period: str = 'all', book: str = '', kind: str = '', category: str = '', q: str = '',
-                limit: int = 80, offset: int = 0) -> dict:
+                exclude_kind: str = '', limit: int = 80, offset: int = 0) -> dict:
     c = cfg()
     if not c.db.is_file():
         return {'total': 0, 'limit': limit, 'offset': offset, 'items': []}
@@ -269,6 +408,11 @@ def events_data(period: str = 'all', book: str = '', kind: str = '', category: s
         if kind:
             where_parts.append("e.kind=?")
             qparams.append(kind)
+        if exclude_kind:
+            ex = [x.strip() for x in exclude_kind.split(',') if x.strip()]
+            if ex:
+                where_parts.append(f"e.kind NOT IN ({','.join('?' * len(ex))})")
+                qparams.extend(ex)
         if q:
             like = f"%{q.strip()}%"
             where_parts.append("(COALESCE(e.counterparty,'') LIKE ? OR COALESCE(e.title,'') LIKE ? OR COALESCE(e.account,'') LIKE ?)")
@@ -294,14 +438,24 @@ def events_data(period: str = 'all', book: str = '', kind: str = '', category: s
         if ev_ids:
             ph = ','.join('?' * len(ev_ids))
             lrows = db.execute(
-                f"""SELECT l.event, l.source, l.dataset, l.role, l.how, o.payload
-                    FROM links l
-                    LEFT JOIN (
+                f"""WITH page_links AS (
+                        SELECT event, record_key, source, dataset, role, how
+                        FROM links
+                        WHERE event IN ({ph})
+                    ),
+                    latest_obs AS (
                         SELECT record_key, payload
                         FROM observations
-                        WHERE rowid IN (SELECT MAX(rowid) FROM observations GROUP BY record_key)
-                    ) o ON o.record_key = l.record_key
-                    WHERE l.event IN ({ph})""",
+                        WHERE rowid IN (
+                            SELECT MAX(rowid)
+                            FROM observations
+                            WHERE record_key IN (SELECT DISTINCT record_key FROM page_links)
+                            GROUP BY record_key
+                        )
+                    )
+                    SELECT pl.event, pl.source, pl.dataset, pl.role, pl.how, lo.payload
+                    FROM page_links pl
+                    LEFT JOIN latest_obs lo ON lo.record_key = pl.record_key""",
                 ev_ids,
             ).fetchall()
             for lr in lrows:
@@ -668,18 +822,43 @@ refresh().catch(err => { $('#staleBanner').classList.remove('hide'); $('#staleBa
 """
 
 
+def _serve_static(handler, raw_path: str) -> bool:
+    if not DIST_DIR.is_dir():
+        return False
+    root = DIST_DIR.resolve()
+    rel = urllib.parse.unquote(raw_path).lstrip('/')
+    if not rel or rel == 'index.html':
+        target = (root / 'index.html').resolve()
+        cache = 'no-store'
+    else:
+        if '\x00' in rel:
+            return False
+        target = (root / rel).resolve()
+        cache = 'public, max-age=31536000, immutable' if rel.startswith('assets/') else 'no-store'
+    if not target.is_relative_to(root) or not target.is_file():
+        return False
+    ctype = MIME_TYPES.get(target.suffix.lower()) or mimetypes.guess_type(str(target))[0] or 'application/octet-stream'
+    handler._send(200, target.read_bytes(), ctype, cache=cache)
+    return True
+
+
 def make_handler():
     class Handler(BaseHTTPRequestHandler):
-        def _send(self, code: int, body: bytes, content_type: str):
+        def _send(self, code: int, body: bytes, content_type: str, cache: str = 'no-store'):
             self.send_response(code)
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(body)))
-            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Cache-Control', cache)
             self.end_headers()
             self.wfile.write(body)
 
         def _json(self, obj, code: int = 200):
             self._send(code, json.dumps(obj, ensure_ascii=False).encode('utf-8'), 'application/json; charset=utf-8')
+
+        def _method_not_allowed(self):
+            self._json({'error': 'method_not_allowed'}, 405)
+
+        do_POST = do_PUT = do_DELETE = do_PATCH = _method_not_allowed
 
         def do_GET(self):
             parsed = urllib.parse.urlsplit(self.path)
@@ -687,19 +866,30 @@ def make_handler():
             one = lambda k, d='': (qs.get(k) or [d])[0]
             try:
                 if parsed.path in ('/', '/index.html'):
-                    self._send(200, _HTML.encode('utf-8'), 'text/html; charset=utf-8')
+                    if not _serve_static(self, parsed.path):
+                        self._send(200, _HTML.encode('utf-8'), 'text/html; charset=utf-8')
+                elif parsed.path == '/favicon.ico':
+                    if not _serve_static(self, parsed.path):
+                        self.send_response(204)
+                        self.send_header('Cache-Control', 'public, max-age=86400')
+                        self.end_headers()
                 elif parsed.path == '/api/overview':
                     self._json(overview_data(one('period', '6m')))
                 elif parsed.path == '/api/events':
                     self._json(events_data(
                         period=one('period', 'all'), book=one('book'), kind=one('kind'),
-                        category=one('category'), q=one('q'),
+                        category=one('category'), q=one('q'), exclude_kind=one('exclude_kind'),
                         limit=int(one('limit', '80') or 80), offset=int(one('offset', '0') or 0),
                     ))
                 elif parsed.path == '/api/invest':
                     self._json(invest.summary())
                 elif parsed.path == '/api/health':
-                    self._json(health.assess())
+                    fresh = one('fresh', '').lower() in ('1', 'true', 'yes')
+                    self._json(_cached_health(fresh=fresh))
+                elif parsed.path.startswith('/api/'):
+                    self._json({'error': 'not_found'}, 404)
+                elif _serve_static(self, parsed.path):
+                    return
                 else:
                     self._json({'error': 'not_found'}, 404)
             except Exception as exc:

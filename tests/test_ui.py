@@ -51,6 +51,7 @@ class UITests(unittest.TestCase):
     def test_categories(self):
         self.assertEqual(category_of('重医附一院', '门诊', 'purchase', 'personal'), '医疗健康')
         self.assertEqual(category_of('瑞幸咖啡', '', 'purchase', 'personal'), '餐饮美食')
+        self.assertEqual(category_of('luckin coffee', '', 'purchase', 'personal'), '餐饮美食')
         self.assertEqual(category_of('滴滴出行', '', 'purchase', 'personal'), '出行交通')
         self.assertEqual(category_of('腾讯云', '', 'purchase', 'personal'), '数码与AI')
         self.assertEqual(category_of('张三', '', 'p2p', 'personal'), '人情与转账')
@@ -59,7 +60,7 @@ class UITests(unittest.TestCase):
     def test_html_and_endpoints(self):
         code, html = self.get('/')
         self.assertEqual(code, 200)
-        self.assertIn('pfin 本地财务总览', html)
+        self.assertIn('pfin', html)
 
         code, raw = self.get('/api/overview?period=2026-12')
         self.assertEqual(code, 200)
@@ -69,6 +70,10 @@ class UITests(unittest.TestCase):
         self.assertEqual(ov['kpis']['personal_fee'], '45.12')
         self.assertEqual(ov['kpis']['business_income'], '1000.00')
         self.assertEqual(ov['kpis']['unclassified_count'], 1)
+        self.assertIn('prev_kpis', ov)
+        self.assertEqual(len(ov['daily']), 4)
+        self.assertEqual(ov['daily'][0]['day'], '12-01')
+        self.assertTrue(any(a['key'] == 'unclassified' for a in ov['actions']))
 
         code, raw = self.get('/api/events?period=2026-12&category=%E7%BD%91%E8%B4%AD%E6%97%A5%E7%94%A8')
         ev = json.loads(raw)
@@ -86,6 +91,80 @@ class UITests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self.get('/nope')
         self.assertEqual(ctx.exception.code, 404)
+        ctx.exception.close()
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx2:
+            self.get('/../cli.py')
+        self.assertEqual(ctx2.exception.code, 404)
+        ctx2.exception.close()
+
+        req = urllib.request.Request(self.base + '/api/overview', method='POST')
+        with self.assertRaises(urllib.error.HTTPError) as ctx3:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(ctx3.exception.code, 405)
+        ctx3.exception.close()
+
+    def test_static_asset_serving_and_traversal_blocked(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from pfin import ui
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp) / 'ui_dist'
+            (dist / 'assets').mkdir(parents=True)
+            (dist / 'index.html').write_text('<!doctype html><title>bundle</title>', encoding='utf-8')
+            (dist / 'assets' / 'app.js').write_text('console.log(1);', encoding='utf-8')
+            (Path(tmp) / 'secret.txt').write_text('nope', encoding='utf-8')
+            with mock.patch.object(ui, 'DIST_DIR', dist):
+                code, html = self.get('/')
+                self.assertEqual(code, 200)
+                self.assertIn('bundle', html)
+                with urllib.request.urlopen(self.base + '/assets/app.js', timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    self.assertIn('javascript', r.headers.get('Content-Type', ''))
+                    self.assertIn('immutable', r.headers.get('Cache-Control', ''))
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    self.get('/assets/../../secret.txt')
+                self.assertEqual(ctx.exception.code, 404)
+                ctx.exception.close()
+
+    def test_exclude_kind_favicon_and_6m_trend(self):
+        with urllib.request.urlopen(self.base + '/favicon.ico', timeout=5) as r:
+            self.assertIn(r.status, (200, 204))
+
+        db = connect(self.c.db)
+        try:
+            extra = [
+                (f'ev:m{i}', 'purchase', 'personal', None, 'rule 1', f'2026-{i:02d}-10T12:00:00+08:00', 1, '10.00', -1, 'wechat', '咖啡', '杯', 0, None, None)
+                for i in range(4, 12)
+            ]
+            extra.append(('ev:fee1', 'fee', 'business', 'shop', 'rule 1', '2026-11-12T12:00:00+08:00', 1, '0.15', -1, 'alipay:work', '支付宝', '手续费', 0, None, None))
+            db.executemany('INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', extra)
+            db.commit()
+        finally:
+            db.close()
+
+        code, raw = self.get('/api/events?period=2026-11')
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(raw)['total'], 2)
+
+        code, raw = self.get('/api/events?period=2026-11&exclude_kind=fee')
+        self.assertEqual(code, 200)
+        ev = json.loads(raw)
+        self.assertEqual(ev['total'], 1)
+        self.assertNotEqual(ev['items'][0]['kind'], 'fee')
+
+        code, raw = self.get('/api/overview?period=6m')
+        self.assertEqual(code, 200)
+        self.assertEqual(len(json.loads(raw)['monthly']), 6)
+
+        code, raw = self.get('/api/overview?period=12m')
+        self.assertEqual(code, 200)
+        self.assertEqual(len(json.loads(raw)['monthly']), 9)
+
+        code, raw = self.get('/api/health?fresh=1')
+        self.assertEqual(code, 200)
+        self.assertIn('storage', json.loads(raw))
 
 
 if __name__ == '__main__':
